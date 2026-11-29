@@ -1,0 +1,215 @@
+# Real-Time WebSocket Protocol & State Synchronization
+**Document:** `docs/WEBSOCKET_PROTOCOL.md`  
+**Purpose:** Strict contract between the authoritative server and all client devices (Desktop TV Host, Mobile Player, Laptop Player).
+
+---
+
+## 1. Connection & Session Handshake
+
+### 1.1 `CLIENT -> SERVER: JOIN_ROOM`
+Triggered when a player enters a room code or scans a QR code.
+```typescript
+{
+  "event": "JOIN_ROOM",
+  "payload": {
+    "roomCode": "MEME",
+    "password": "optional_password_123",
+    "playerName": "ChaosKing",
+    "avatarId": "avatar_04",
+    "isHostScreen": false, // true if TV/Spectator display
+    "reconnectToken": "uuid_v4_session_token_if_returning"
+  }
+}
+```
+
+### 1.2 `SERVER -> CLIENT: ROOM_JOINED`
+```typescript
+{
+  "event": "ROOM_JOINED",
+  "payload": {
+    "playerId": "p_89234",
+    "sessionToken": "uuid_v4_session_token",
+    "isHost": true,
+    "roomSettings": {
+      "maxRounds": 15,
+      "turnTimerSeconds": 45,
+      "defenseTimerSeconds": 60,
+      "activeMods": ["DEFENSE_ATTORNEY", "REVERSE_CARD", "PEOPLES_COURT"],
+      "selectedDeckIds": ["deck_base_us", "deck_campus_chaos"]
+    },
+    "gameState": "LOBBY" // LOBBY | IN_PROGRESS | ROUND_END | GAME_OVER
+  }
+}
+```
+
+---
+
+## 2. Round Lifecycle Events
+
+### 2.1 `SERVER -> ALL: ROUND_START`
+Dispatched at Phase 1 when a new round begins.
+```typescript
+{
+  "event": "ROUND_START",
+  "payload": {
+    "roundNumber": 3,
+    "totalRounds": 15,
+    "judgePlayerId": "p_1002",
+    "blackCard": {
+      "id": "bc_991",
+      "text": "The real reason I got kicked out of the library was _______.",
+      "pickCount": 1
+    },
+    "activePlotTwist": null, // or "LITERAL_INTERPRETATION"
+    "powerupsDisabledRoundsLeft": 0
+  }
+}
+```
+
+### 2.2 `SERVER -> INDIVIDUAL_PLAYER: HAND_UPDATE`
+Sent to each player individually to maintain hidden cards.
+```typescript
+{
+  "event": "HAND_UPDATE",
+  "payload": {
+    "whiteCards": [
+      { "id": "wc_110", "text": "Uncontrollable crying at 3 AM" },
+      { "id": "wc_111", "text": "Spilling hot chai on a MacBook" }
+    ],
+    "powerups": [
+      {
+        "id": "pu_reverse",
+        "name": "The Reverse Card",
+        "description": "Force the judge to choose the 2nd place answer."
+      }
+    ],
+    "sideDeckDrawAvailable": true // false if player has 0 points
+  }
+}
+```
+
+### 2.3 `CLIENT -> SERVER: SUBMIT_CARD`
+```typescript
+{
+  "event": "SUBMIT_CARD",
+  "payload": {
+    "whiteCardIds": ["wc_110"],
+    "isDoubleDown": false
+  }
+}
+```
+
+---
+
+## 3. Power-Up & Interception Phase Events
+
+### 3.1 `CLIENT -> SERVER: ACTIVATE_POWERUP`
+```typescript
+{
+  "event": "ACTIVATE_POWERUP",
+  "payload": {
+    "powerupId": "pu_steal_answer",
+    "targetPlayerId": "p_2004"
+  }
+}
+```
+
+### 3.2 `SERVER -> ALL: POWERUP_TRIGGERED`
+Notifies all screens to play animations & SFX (siren, nuke, hook, etc.).
+```typescript
+{
+  "event": "POWERUP_TRIGGERED",
+  "payload": {
+    "powerupId": "pu_nuclear_option",
+    "activatedByPlayerId": "p_3001",
+    "animationCue": "NUCLEAR_MELTDOWN",
+    "audioCue": "SFX_SIREN_MELTDOWN"
+  }
+}
+```
+
+### 3.3 `SERVER -> CLIENT: POWERUP_LIMIT_EXCEEDED`
+Triggered if player holds 5 power-ups and draws a 6th.
+```typescript
+{
+  "event": "POWERUP_LIMIT_EXCEEDED",
+  "payload": {
+    "newPowerup": { "id": "pu_emp", "name": "EMP Jammer" },
+    "currentPowerups": [...] // array of current 5
+  }
+}
+```
+
+### 3.4 `CLIENT -> SERVER: DISCARD_POWERUP`
+```typescript
+{
+  "event": "DISCARD_POWERUP",
+  "payload": {
+    "discardedPowerupId": "pu_emp"
+  }
+}
+```
+
+---
+
+## 4. Judging, Objections & Veto Events
+
+### 4.1 `SERVER -> ALL: DEFENSE_ATTORNEY_FINALISTS`
+Judge selects top 2 finalists before final verdict.
+```typescript
+{
+  "event": "DEFENSE_ATTORNEY_FINALISTS",
+  "payload": {
+    "finalistOne": { "submissionId": "sub_1", "playerId": "p_1001", "text": "..." },
+    "finalistTwo": { "submissionId": "sub_2", "playerId": "p_2004", "text": "..." },
+    "timerSeconds": 60
+  }
+}
+```
+
+### 4.2 `SERVER -> ALL: PEOPLES_COURT_VETO_WINDOW`
+```typescript
+{
+  "event": "PEOPLES_COURT_VETO_WINDOW",
+  "payload": {
+    "initialWinnerId": "p_1001",
+    "windowDurationSeconds": 10,
+    "requiredVotes": 3
+  }
+}
+```
+
+### 4.3 `CLIENT -> SERVER: CAST_VETO_VOTE`
+```typescript
+{
+  "event": "CAST_VETO_VOTE",
+  "payload": {
+    "voteToOverrule": true
+  }
+}
+```
+
+---
+
+## 5. AFK & Reconnection Handling
+
+### 5.1 `CLIENT -> SERVER: TRIGGER_AFK_ACTION`
+```typescript
+{
+  "event": "TRIGGER_AFK_ACTION",
+  "payload": {
+    "action": "ASSIGN_RANDOM" // or "WAIT_FOR_JUDGE"
+  }
+}
+```
+
+### 5.2 `SERVER -> ALL: PLAYER_RECONNECTED`
+```typescript
+{
+  "event": "PLAYER_RECONNECTED",
+  "payload": {
+    "playerId": "p_1001",
+    "status": "SPECTATING_UNTIL_NEXT_ROUND"
+  }
+}
+```
