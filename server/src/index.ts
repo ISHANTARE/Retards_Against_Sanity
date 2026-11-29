@@ -12,6 +12,7 @@ import express from 'express';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import cors from 'cors';
+import { decksRouter } from './routes/decks';
 import type { ClientToServerEvents, ServerToClientEvents } from '@ras/shared';
 
 // ─── Configuration ───────────────────────────────────────────────────────────
@@ -51,6 +52,10 @@ app.get('/health', (_req, res) => {
     uptime: Math.floor(process.uptime()),
   });
 });
+
+// ─── REST API Routes ─────────────────────────────────────────────────────────
+
+app.use('/api/decks', decksRouter);
 
 // ─── Catch-All 404 ───────────────────────────────────────────────────────────
 

@@ -1,0 +1,87 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// -------------------------------------------------------------
+// USER & AUTHENTICATION
+// -------------------------------------------------------------
+model User {
+  id           String      @id @default(uuid())
+  username     String      @unique
+  email        String      @unique
+  passwordHash String
+  avatarUrl    String?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  decks        Deck[]
+  hostedGames  GameMatch[] @relation("HostGames")
+  matchHistory MatchPlayer[]
+}
+
+// -------------------------------------------------------------
+// DECKS & CARDS
+// -------------------------------------------------------------
+model Deck {
+  id          String      @id @default(uuid())
+  name        String
+  description String?
+  isOfficial  Boolean     @default(false)
+  isPublic    Boolean     @default(false)
+  downloads   Int         @default(0)
+  authorId    String?
+  author      User?       @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  blackCards  BlackCard[]
+  whiteCards  WhiteCard[]
+}
+
+model BlackCard {
+  id        String   @id @default(uuid())
+  deckId    String
+  deck      Deck     @relation(fields: [deckId], references: [id], onDelete: Cascade)
+  text      String   // Contains blanks e.g. "I never thought _______ would be so delicious."
+  pickCount Int      @default(1)
+}
+
+model WhiteCard {
+  id        String   @id @default(uuid())
+  deckId    String
+  deck      Deck     @relation(fields: [deckId], references: [id], onDelete: Cascade)
+  text      String
+}
+
+// -------------------------------------------------------------
+// MATCH & ANALYTICS PERSISTENCE (POST-GAME)
+// -------------------------------------------------------------
+model GameMatch {
+  id           String        @id @default(uuid())
+  roomCode     String
+  hostUserId   String?
+  host         User?         @relation("HostGames", fields: [hostUserId], references: [id], onDelete: SetNull)
+  totalRounds  Int
+  activeMods   String        // Serialized JSON array of mod strings
+  winningScore Int
+  startedAt    DateTime      @default(now())
+  endedAt      DateTime?
+
+  players      MatchPlayer[]
+}
+
+model MatchPlayer {
+  id          String    @id @default(uuid())
+  matchId     String
+  match       GameMatch @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  userId      String?
+  user        User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  playerName  String
+  finalScore  Int
+  isWinner    Boolean   @default(false)
+}
