@@ -6,6 +6,12 @@
 
 ## 1. Connection & Session Handshake
 
+### 1.0 Server Discovery & Free-Tier Health Ping
+Prior to initiating WebSocket connection, the client can issue a lightweight HTTP check to handle free-tier cold starts (e.g., Render/Koyeb 15-minute sleep):
+- **Request:** `GET /health`
+- **Response:** `200 OK` `{ "status": "ok", "activeRooms": 3, "version": "1.0.0" }`
+- **Client Behavior on Timeout / Pending:** Display the hamster warm-up animation and auto-retry with exponential backoff (1s, 2s, 4s...) until WebSocket handshake completes.
+
 ### 1.1 `CLIENT -> SERVER: JOIN_ROOM`
 Triggered when a player enters a room code or scans a QR code.
 ```typescript

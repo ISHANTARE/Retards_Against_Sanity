@@ -20,19 +20,37 @@ This project transforms the core prompt-and-answer format into a **high-octane, 
 
 ---
 
-## 2. Platform Architecture & Scalability
+## 2. Platform Architecture & Free-Tier Scalability
 
-### 2.1 Tech Stack
-- **Frontend Client:** Next.js (React), Tailwind CSS, Framer Motion (2.5D CSS3D transforms), Canvas Confetti/Particles, Howler.js for multi-channel spatial audio.
-- **Game Engine & WebSocket Server:** Node.js / Bun with Socket.io / `ws` running an authoritative, event-driven state machine.
-- **Session & In-Memory Store:** Redis for instant pub/sub room state, global lobby indexing, and transient session tokens.
-- **Persistence Layer:** PostgreSQL (via Prisma / Supabase) for user accounts, custom decks, stats, and public deck catalog.
+### 2.1 Deployment Topology (Option A: Decoupled Free-Tier Split)
+To ensure the game is 100% cost-free to host indefinitely while delivering high-speed global performance, the application adopts a decoupled production topology:
+- **Frontend Client (Vercel - Free Tier):**
+  - Next.js (React), Tailwind CSS, Framer Motion (2.5D CSS3D transforms), Canvas Confetti/Particles, Howler.js.
+  - Deployed on Vercel's global Edge/CDN network with zero cold starts, fast asset delivery, and automatic SSL.
+  - Dynamically connects to the WebSocket backend via `NEXT_PUBLIC_WS_URL`.
+- **Game Engine & WebSocket Server (Render / Koyeb - Free Tier):**
+  - Node.js / Bun with Socket.io / `ws` running the authoritative, event-driven 7-phase state machine.
+  - Runs as a persistent long-lived Web Service supporting uninterrupted WebSockets (750 free instance hours/month).
+  - Exposes an HTTP health check endpoint (`/health`) allowing the frontend to detect and display cold-start warm-ups.
+- **In-Memory Room State & Session Cache (Native Node.js `Map` + Optional Redis):**
+  - Active rooms, timers, and transient reconnect tokens run natively in-process via Node.js memory (`Map<string, Room>`).
+  - **Zero required external dependencies:** eliminates the requirement for paid or usage-capped Redis instances on the free tier.
+  - Pluggable adapter interface: optional Redis support via `USE_REDIS=true` (e.g., Upstash free tier) can be toggled without changing core logic.
+- **Persistence Layer (Supabase / Neon - Free Tier PostgreSQL):**
+  - PostgreSQL managed database via Prisma ORM for user accounts, custom decks, public card catalog, and match histories.
+  - Free 500MB storage tier with connection pooling and automated backups.
+  - Local development runs seamlessly on SQLite or local Postgres via a single `DATABASE_URL` switch.
 
-### 2.2 Dual-Display Modes
+### 2.2 Free-Tier Resilience & Cold-Start Handling
+- **Hamster Wake-up UX:** If the free-tier backend (Render/Koyeb) is asleep after 15 minutes of inactivity, the frontend detects pending connection during initial ping and renders a comedic loading status:  
+  *`"Waking up the hamster powering our game server... (takes ~20-30s on free tier)"`*
+- **Auto-Reconnection Handshake:** Socket.io client automatically executes exponential backoff polling until the server responds, immediately transitioning players into the lobby without requiring page refreshes.
+
+### 2.3 Dual-Display Modes
 1. **Living Room / TV Mode:** A designated display acts as the host/spectator screen (cinematic camera sweeps, timers, audio, large-screen card reveals), while players use smartphones or laptops as dedicated controllers with tactile card-flinging physics.
 2. **Personal Device Mode:** In remote/Discord play, every player’s interface seamlessly splits into a communal table (top 45%) and private interactive hand/power-up tray (bottom 55%).
 
-### 2.3 Resiliency & Session Handling
+### 2.4 Resiliency & Session Handling
 - **Mid-Game Reconnection:** Disconnected players retain their hand, score, and power-up inventory via session tokens. Upon reconnecting, they spectate the active round and seamlessly rejoin interactive play at the beginning of the next round.
 - **AFK Mitigation:** If a judge or player stalls, active room members are given on-screen prompt buttons: `[Wait for Judge]` or `[Assign Random / Rotate Judge]`.
 - **Room Types:**
