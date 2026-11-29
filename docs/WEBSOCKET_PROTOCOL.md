@@ -82,7 +82,7 @@ Sent to each player individually to maintain hidden cards.
       { "id": "wc_110", "text": "Uncontrollable crying at 3 AM" },
       { "id": "wc_111", "text": "Spilling hot chai on a MacBook" }
     ],
-    "powerups": [
+    "powerUps": [
       {
         "id": "pu_reverse",
         "name": "The Reverse Card",
@@ -114,7 +114,7 @@ Sent to each player individually to maintain hidden cards.
 {
   "event": "ACTIVATE_POWERUP",
   "payload": {
-    "powerupId": "pu_steal_answer",
+    "powerUpId": "pu_steal_answer",
     "targetPlayerId": "p_2004"
   }
 }
@@ -126,7 +126,7 @@ Notifies all screens to play animations & SFX (siren, nuke, hook, etc.).
 {
   "event": "POWERUP_TRIGGERED",
   "payload": {
-    "powerupId": "pu_nuclear_option",
+    "powerUpId": "pu_nuclear_option",
     "activatedByPlayerId": "p_3001",
     "animationCue": "NUCLEAR_MELTDOWN",
     "audioCue": "SFX_SIREN_MELTDOWN"
@@ -140,8 +140,8 @@ Triggered if player holds 5 power-ups and draws a 6th.
 {
   "event": "POWERUP_LIMIT_EXCEEDED",
   "payload": {
-    "newPowerup": { "id": "pu_emp", "name": "EMP Jammer" },
-    "currentPowerups": [...] // array of current 5
+    "newPowerUp": { "id": "pu_emp", "name": "EMP Jammer" },
+    "currentPowerUps": [...] // array of current 5
   }
 }
 ```
@@ -151,7 +151,7 @@ Triggered if player holds 5 power-ups and draws a 6th.
 {
   "event": "DISCARD_POWERUP",
   "payload": {
-    "discardedPowerupId": "pu_emp"
+    "discardedPowerUpId": "pu_emp"
   }
 }
 ```

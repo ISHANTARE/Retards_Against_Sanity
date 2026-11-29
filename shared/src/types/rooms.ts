@@ -1,0 +1,43 @@
+// =============================================================================
+// rooms.ts — Room configuration and state types
+// =============================================================================
+
+import type { GamePhase, GameMod } from './game';
+import type { Player } from './player';
+
+/** Room visibility / access control. */
+export enum RoomVisibility {
+  PUBLIC = 'PUBLIC',
+  PRIVATE = 'PRIVATE',
+}
+
+/**
+ * Configurable room settings chosen by the host in the lobby.
+ * These are locked once the game starts.
+ */
+export interface RoomSettings {
+  maxRounds: number;
+  maxPlayers: number;
+  turnTimerSeconds: number;
+  defenseTimerSeconds: number;
+  /** Default number of white cards per hand (typically 7 or 10). */
+  handSize: number;
+  activeMods: GameMod[];
+  selectedDeckIds: string[];
+  visibility: RoomVisibility;
+  /** Required to join a private room. */
+  password?: string;
+}
+
+/**
+ * Full room state snapshot.
+ * Sent to players on join and used internally by the server's room manager.
+ */
+export interface RoomInfo {
+  roomCode: string;
+  hostPlayerId: string;
+  settings: RoomSettings;
+  players: Player[];
+  phase: GamePhase;
+  currentRound: number;
+}
