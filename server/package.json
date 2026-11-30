@@ -7,7 +7,8 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
-    "seed": "prisma db seed"
+    "seed": "prisma db seed",
+    "test": "tsx test/edge_cases.test.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
