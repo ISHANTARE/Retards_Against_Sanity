@@ -13,9 +13,13 @@ import {
   getStartingPowerUpCount,
   POWERUP_REGISTRY,
   MOD_REGISTRY,
+  EVENT_CARD_REGISTRY,
+  CHARACTER_CARD_REGISTRY,
   GamePhase,
   PowerUpType,
   GameMod,
+  EventCardType,
+  CharacterCardType,
 } from '@ras/shared';
 import { prisma } from '../src/db';
 import { detectPickCount } from '../src/services/deckService';
@@ -158,9 +162,10 @@ async function runAllTests() {
     assert.strictEqual(getStartingPowerUpCount(50), 2);
   });
 
-  await test('Shared', 'POWERUP_REGISTRY contains all 11 power-ups with valid cues', () => {
+  await test('Shared', 'POWERUP_REGISTRY contains all 14 power-ups grouped into MODIFIER/CHAOS/PUNISHMENT', () => {
     const keys = Object.keys(POWERUP_REGISTRY) as PowerUpType[];
-    assert.strictEqual(keys.length, 11);
+    assert.strictEqual(keys.length, 14);
+    const groups = new Set<string>();
     for (const key of keys) {
       const def = POWERUP_REGISTRY[key];
       assert.ok(def.name && def.name.length > 0, `${key} missing name`);
@@ -168,18 +173,34 @@ async function runAllTests() {
       assert.ok(def.animationCue && def.animationCue.length > 0, `${key} missing animationCue`);
       assert.ok(def.audioCue && def.audioCue.length > 0, `${key} missing audioCue`);
       assert.ok(def.timing, `${key} missing timing`);
+      assert.ok(['MODIFIER', 'CHAOS', 'PUNISHMENT'].includes(def.group), `${key} invalid group`);
+      groups.add(def.group);
     }
+    assert.strictEqual(groups.size, 3);
   });
 
-  await test('Shared', 'MOD_REGISTRY contains all 8 game mods with descriptions and hooks', () => {
+  await test('Shared', 'MOD_REGISTRY contains all 18 mods across ADDON_CARD, SPICE_MOD, and GAME_MODE', () => {
     const keys = Object.keys(MOD_REGISTRY) as GameMod[];
-    assert.strictEqual(keys.length, 8);
+    assert.strictEqual(keys.length, 18);
+    const tiers = new Set<string>();
     for (const key of keys) {
       const def = MOD_REGISTRY[key];
       assert.ok(def.name && def.name.length > 0, `${key} missing name`);
       assert.ok(def.description && def.description.length > 0, `${key} missing description`);
       assert.ok(Array.isArray(def.affectedPhases) && def.affectedPhases.length > 0);
+      assert.ok(['ADDON_CARD', 'SPICE_MOD', 'GAME_MODE'].includes(def.tier));
+      tiers.add(def.tier);
     }
+    assert.strictEqual(tiers.size, 3);
+  });
+
+  await test('Shared', 'EVENT_CARD_REGISTRY and CHARACTER_CARD_REGISTRY are populated', () => {
+    const eventKeys = Object.keys(EVENT_CARD_REGISTRY) as EventCardType[];
+    assert.strictEqual(eventKeys.length, 5);
+    const charKeys = Object.keys(CHARACTER_CARD_REGISTRY) as CharacterCardType[];
+    assert.strictEqual(charKeys.length, 8);
+    assert.ok(charKeys.some((k) => CHARACTER_CARD_REGISTRY[k].roleTarget === 'JUDGE'));
+    assert.ok(charKeys.some((k) => CHARACTER_CARD_REGISTRY[k].roleTarget === 'PLAYER'));
   });
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -212,38 +233,61 @@ async function runAllTests() {
   // ───────────────────────────────────────────────────────────────────────────
   console.log('\n🗄️ Category 3: Database & Seed Integrity');
 
-  await test('Database', 'Starter test deck exists and has expected card counts', async () => {
-    const deck = await prisma.deck.findUnique({
-      where: { id: 'deck_starter_test' },
-      include: {
-        _count: {
-          select: { blackCards: true, whiteCards: true },
-        },
-      },
+  await test('Database', 'All 52 official CAH decks are seeded with expected flagship card counts', async () => {
+    const officialCount = await prisma.deck.count({ where: { isOfficial: true } });
+    assert.strictEqual(officialCount, 52);
+
+    const usDeck = await prisma.deck.findUnique({
+      where: { id: 'deck_us' },
+      include: { _count: { select: { blackCards: true, whiteCards: true } } },
     });
-    assert.ok(deck, 'deck_starter_test does not exist in DB');
-    assert.strictEqual(deck.isOfficial, true);
-    assert.strictEqual(deck.isPublic, true);
-    assert.strictEqual(deck._count.blackCards, 25);
-    assert.strictEqual(deck._count.whiteCards, 60);
+    assert.ok(usDeck, 'deck_us does not exist in DB');
+    assert.strictEqual(usDeck.isOfficial, true);
+    assert.strictEqual(usDeck.isPublic, true);
+    assert.strictEqual(usDeck._count.blackCards, 104);
+    assert.strictEqual(usDeck._count.whiteCards, 536);
+
+    const blueDeck = await prisma.deck.findUnique({
+      where: { id: 'deck_blue' },
+      include: { _count: { select: { blackCards: true, whiteCards: true } } },
+    });
+    assert.ok(blueDeck);
+    assert.strictEqual(blueDeck._count.blackCards, 70);
+    assert.strictEqual(blueDeck._count.whiteCards, 220);
+
+    const absrdDeck = await prisma.deck.findUnique({
+      where: { id: 'deck_absrd' },
+      include: { _count: { select: { blackCards: true, whiteCards: true } } },
+    });
+    assert.ok(absrdDeck);
+    assert.strictEqual(absrdDeck._count.blackCards, 45);
+    assert.strictEqual(absrdDeck._count.whiteCards, 254);
+
+    const prideDeck = await prisma.deck.findUnique({
+      where: { id: 'deck_pride' },
+      include: { _count: { select: { blackCards: true, whiteCards: true } } },
+    });
+    assert.ok(prideDeck);
+    assert.strictEqual(prideDeck._count.blackCards, 5);
+    assert.strictEqual(prideDeck._count.whiteCards, 25);
   });
 
-  await test('Database', 'Every seeded black card has valid text and pickCount >= 1', async () => {
+  await test('Database', 'Every seeded black card across all official decks has valid text and pickCount >= 1', async () => {
     const blackCards = await prisma.blackCard.findMany({
-      where: { deckId: 'deck_starter_test' },
+      where: { deck: { isOfficial: true } },
     });
-    assert.strictEqual(blackCards.length, 25);
+    assert.strictEqual(blackCards.length, 663);
     for (const card of blackCards) {
       assert.ok(card.text.length > 0, 'Black card text must not be empty');
       assert.ok(card.pickCount >= 1, `Invalid pickCount ${card.pickCount}`);
     }
   });
 
-  await test('Database', 'Every seeded white card has valid text', async () => {
+  await test('Database', 'Every seeded white card across all official decks has valid text', async () => {
     const whiteCards = await prisma.whiteCard.findMany({
-      where: { deckId: 'deck_starter_test' },
+      where: { deck: { isOfficial: true } },
     });
-    assert.strictEqual(whiteCards.length, 60);
+    assert.strictEqual(whiteCards.length, 2685);
     for (const card of whiteCards) {
       assert.ok(card.text.length > 0, 'White card text must not be empty');
     }
@@ -312,24 +356,32 @@ async function runAllTests() {
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.data.success, true);
     assert.ok(Array.isArray(res.data.decks));
-    assert.ok(res.data.decks.length >= 1);
+    assert.ok(res.data.decks.length >= 52);
 
-    const starter = res.data.decks.find((d: any) => d.id === 'deck_starter_test');
-    assert.ok(starter, 'deck_starter_test not returned in list');
-    assert.strictEqual(starter.name, 'Classic Starter Pack (Test Deck)');
-    assert.strictEqual(starter.isOfficial, true);
-    assert.strictEqual(starter.isPublic, true);
-    assert.strictEqual(starter.blackCardCount, 25);
-    assert.strictEqual(starter.whiteCardCount, 60);
+    const usDeck = res.data.decks.find((d: any) => d.id === 'deck_us');
+    assert.ok(usDeck, 'deck_us not returned in list');
+    assert.strictEqual(usDeck.name, 'Main Deck (US Edition)');
+    assert.strictEqual(usDeck.isOfficial, true);
+    assert.strictEqual(usDeck.isPublic, true);
+    assert.strictEqual(usDeck.blackCardCount, 104);
+    assert.strictEqual(usDeck.whiteCardCount, 536);
   });
 
-  await test('DeckAPI', 'GET /api/decks/deck_starter_test returns full deck with all cards', async () => {
-    const res = await request('GET', '/api/decks/deck_starter_test');
+  await test('DeckAPI', 'GET /api/decks?search=Absurd filters official/community decks cleanly', async () => {
+    const res = await request('GET', '/api/decks?search=Absurd');
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.data.success, true);
-    assert.strictEqual(res.data.deck.id, 'deck_starter_test');
-    assert.strictEqual(res.data.deck.blackCards.length, 25);
-    assert.strictEqual(res.data.deck.whiteCards.length, 60);
+    assert.ok(res.data.decks.some((d: any) => d.id === 'deck_absrd'));
+    assert.ok(res.data.decks.length < 10);
+  });
+
+  await test('DeckAPI', 'GET /api/decks/deck_us returns full deck with all cards', async () => {
+    const res = await request('GET', '/api/decks/deck_us');
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.data.success, true);
+    assert.strictEqual(res.data.deck.id, 'deck_us');
+    assert.strictEqual(res.data.deck.blackCards.length, 104);
+    assert.strictEqual(res.data.deck.whiteCards.length, 536);
   });
 
   let createdCustomDeckId = '';
@@ -393,6 +445,19 @@ async function runAllTests() {
       afterList.data.decks.some((d: any) => d.id === createdCustomDeckId),
       true,
     );
+  });
+
+  await test('DeckAPI', 'PUT /api/decks/:id updates custom deck cards and metadata', async () => {
+    const res = await request('PUT', `/api/decks/${createdCustomDeckId}`, {
+      name: 'Updated Custom Expansion',
+      blackCards: [{ text: 'Updated prompt _______' }],
+      whiteCards: ['Updated Answer 1', 'Updated Answer 2'],
+    });
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.data.success, true);
+    assert.strictEqual(res.data.deck.name, 'Updated Custom Expansion');
+    assert.strictEqual(res.data.deck._count.blackCards, 1);
+    assert.strictEqual(res.data.deck._count.whiteCards, 2);
   });
 
   await test('DeckAPI', 'DELETE /api/decks/:id deletes custom deck AND cascades card deletion', async () => {
@@ -516,13 +581,32 @@ async function runAllTests() {
     assert.strictEqual(res.data.success, false);
   });
 
+  await test('EdgeCase', 'POST /api/decks rejects customPowerups/powerUps because decks contain strictly Black & White cards', async () => {
+    const res = await request('POST', '/api/decks', {
+      name: 'Invalid Powerup Deck',
+      blackCards: [{ text: 'Prompt _______' }],
+      whiteCards: ['Answer'],
+      customPowerups: ['NUCLEAR_OPTION'],
+    });
+    assert.strictEqual(res.status, 400);
+    assert.strictEqual(res.data.success, false);
+  });
+
+  await test('EdgeCase', 'PUT /api/decks/:id strictly rejects modifying official deck with 400', async () => {
+    const res = await request('PUT', '/api/decks/deck_us', {
+      name: 'Hacked Official Deck',
+    });
+    assert.strictEqual(res.status, 400);
+    assert.strictEqual(res.data.success, false);
+  });
+
   await test('EdgeCase', 'DELETE /api/decks/:id strictly rejects deleting official deck with 400', async () => {
-    const res = await request('DELETE', '/api/decks/deck_starter_test');
+    const res = await request('DELETE', '/api/decks/deck_us');
     assert.strictEqual(res.status, 400);
     assert.strictEqual(res.data.success, false);
 
     // Confirm deck is STILL in database untouched
-    const deck = await prisma.deck.findUnique({ where: { id: 'deck_starter_test' } });
+    const deck = await prisma.deck.findUnique({ where: { id: 'deck_us' } });
     assert.ok(deck, 'Official deck was deleted despite safeguard!');
   });
 

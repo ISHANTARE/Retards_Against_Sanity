@@ -1,8 +1,9 @@
 // =============================================================================
 // deckService.ts — Deck Data Access & Logic
 //
-// Encapsulates querying and authoring decks and cards via Prisma.
-// Conforms to the data contracts defined in @ras/shared.
+// Encapsulates querying and authoring Black/White card decks via Prisma.
+// Decks contain strictly Black Cards and White Cards — power-ups, events,
+// wild cards, and character cards are governed by room mods.
 // =============================================================================
 
 import { prisma } from '../db';
@@ -17,6 +18,14 @@ export interface CreateDeckInput {
   whiteCards: string[];
 }
 
+export interface UpdateDeckInput {
+  name?: string;
+  description?: string;
+  isPublic?: boolean;
+  blackCards?: Array<{ text: string; pickCount?: number }>;
+  whiteCards?: string[];
+}
+
 /**
  * Counts occurrences of blanks in prompt text to determine default pickCount.
  * Matches sequences of 3+ underscores (e.g., "_______").
@@ -27,16 +36,51 @@ export function detectPickCount(text: string): number {
   return matches.length;
 }
 
+/** Normalizes and deduplicates card lists on input. */
+function normalizeDeckCards(
+  blackCards: Array<{ text: string; pickCount?: number }>,
+  whiteCards: string[],
+) {
+  const seenBlack = new Set<string>();
+  const cleanBlack: Array<{ text: string; pickCount: number }> = [];
+  for (const b of blackCards) {
+    const trimmed = b.text.trim();
+    if (!trimmed || seenBlack.has(trimmed)) continue;
+    seenBlack.add(trimmed);
+    const pick =
+      typeof b.pickCount === 'number' && b.pickCount >= 1
+        ? Math.floor(b.pickCount)
+        : detectPickCount(trimmed);
+    cleanBlack.push({ text: trimmed, pickCount: pick });
+  }
+
+  const seenWhite = new Set<string>();
+  const cleanWhite: string[] = [];
+  for (const w of whiteCards) {
+    const trimmed = w.trim();
+    if (!trimmed || seenWhite.has(trimmed)) continue;
+    seenWhite.add(trimmed);
+    cleanWhite.push(trimmed);
+  }
+
+  return { cleanBlack, cleanWhite };
+}
+
 export const deckService = {
   /**
    * Returns metadata for all official and public community decks.
-   * Conforms to the shared DeckInfo interface for lobby deck pickers.
+   * Supports optional search query and official-only filtering.
    */
-  async getPublicDecks(): Promise<DeckInfo[]> {
+  async getPublicDecks(filters?: {
+    search?: string;
+    officialOnly?: boolean;
+  }): Promise<DeckInfo[]> {
+    const whereClause: any = filters?.officialOnly
+      ? { isOfficial: true }
+      : { OR: [{ isOfficial: true }, { isPublic: true }] };
+
     const decks = await prisma.deck.findMany({
-      where: {
-        OR: [{ isOfficial: true }, { isPublic: true }],
-      },
+      where: whereClause,
       include: {
         _count: {
           select: {
@@ -51,7 +95,7 @@ export const deckService = {
       orderBy: [{ isOfficial: 'desc' }, { downloads: 'desc' }, { createdAt: 'desc' }],
     });
 
-    return decks.map((d) => ({
+    let mapped: DeckInfo[] = decks.map((d) => ({
       id: d.id,
       name: d.name,
       description: d.description || '',
@@ -61,6 +105,18 @@ export const deckService = {
       whiteCardCount: d._count.whiteCards,
       authorName: d.author?.username,
     }));
+
+    if (filters?.search && filters.search.trim().length > 0) {
+      const q = filters.search.trim().toLowerCase();
+      mapped = mapped.filter(
+        (d) =>
+          d.name.toLowerCase().includes(q) ||
+          d.description.toLowerCase().includes(q) ||
+          d.id.toLowerCase().includes(q),
+      );
+    }
+
+    return mapped;
   },
 
   /**
@@ -85,6 +141,7 @@ export const deckService = {
    */
   async createDeck(input: CreateDeckInput) {
     const { name, description, authorId, isPublic = false, blackCards, whiteCards } = input;
+    const { cleanBlack, cleanWhite } = normalizeDeckCards(blackCards, whiteCards);
 
     return prisma.deck.create({
       data: {
@@ -94,14 +151,14 @@ export const deckService = {
         isPublic,
         isOfficial: false,
         blackCards: {
-          create: blackCards.map((b) => ({
-            text: b.text.trim(),
-            pickCount: b.pickCount ?? detectPickCount(b.text),
+          create: cleanBlack.map((b) => ({
+            text: b.text,
+            pickCount: b.pickCount,
           })),
         },
         whiteCards: {
-          create: whiteCards.map((w) => ({
-            text: w.trim(),
+          create: cleanWhite.map((text) => ({
+            text,
           })),
         },
       },
@@ -114,6 +171,63 @@ export const deckService = {
         },
       },
     });
+  },
+
+  /**
+   * Updates an existing custom deck. Prohibits modifying official decks.
+   */
+  async updateDeck(id: string, input: UpdateDeckInput) {
+    const existing = await prisma.deck.findUnique({ where: { id } });
+    if (!existing) return { status: 'NOT_FOUND' as const };
+    if (existing.isOfficial) return { status: 'FORBIDDEN_OFFICIAL' as const };
+
+    const updated = await prisma.$transaction(async (tx) => {
+      if (input.blackCards !== undefined && input.whiteCards !== undefined) {
+        const { cleanBlack, cleanWhite } = normalizeDeckCards(
+          input.blackCards,
+          input.whiteCards,
+        );
+        await tx.blackCard.deleteMany({ where: { deckId: id } });
+        await tx.whiteCard.deleteMany({ where: { deckId: id } });
+
+        if (cleanBlack.length > 0) {
+          await tx.blackCard.createMany({
+            data: cleanBlack.map((b) => ({
+              deckId: id,
+              text: b.text,
+              pickCount: b.pickCount,
+            })),
+          });
+        }
+        if (cleanWhite.length > 0) {
+          await tx.whiteCard.createMany({
+            data: cleanWhite.map((text) => ({
+              deckId: id,
+              text,
+            })),
+          });
+        }
+      }
+
+      return tx.deck.update({
+        where: { id },
+        data: {
+          ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          ...(input.isPublic !== undefined ? { isPublic: Boolean(input.isPublic) } : {}),
+        },
+        include: {
+          _count: {
+            select: {
+              blackCards: true,
+              whiteCards: true,
+            },
+          },
+        },
+      });
+    });
+
+    return { status: 'OK' as const, deck: updated };
   },
 
   /**

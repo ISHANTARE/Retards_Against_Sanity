@@ -67,6 +67,8 @@ Dispatched at Phase 1 when a new round begins.
       "pickCount": 1
     },
     "activePlotTwist": null, // or "LITERAL_INTERPRETATION"
+    "activeEventCard": null, // populated if EVENT_CARDS mod is enabled
+    "judgeCharacterCard": null, // populated if VILLAIN_MODE / CHARACTER_CARDS enabled
     "powerupsDisabledRoundsLeft": 0
   }
 }
@@ -80,15 +82,19 @@ Sent to each player individually to maintain hidden cards.
   "payload": {
     "whiteCards": [
       { "id": "wc_110", "text": "Uncontrollable crying at 3 AM" },
-      { "id": "wc_111", "text": "Spilling hot chai on a MacBook" }
+      { "id": "wc_wild_1", "text": "Blank White Card", "wildType": "BLANK" }
     ],
     "powerUps": [
       {
         "id": "pu_reverse",
+        "type": "REVERSE_CARD",
+        "group": "CHAOS",
         "name": "The Reverse Card",
         "description": "Force the judge to choose the 2nd place answer."
       }
     ],
+    "doubleDownCharges": 1,
+    "assignedCharacterCard": null,
     "sideDeckDrawAvailable": true // false if player has 0 points
   }
 }
@@ -100,7 +106,10 @@ Sent to each player individually to maintain hidden cards.
   "event": "SUBMIT_CARD",
   "payload": {
     "whiteCardIds": ["wc_110"],
-    "isDoubleDown": false
+    "isDoubleDown": false,
+    "wildOverrides": [
+      { "cardId": "wc_wild_1", "customText": "A suspiciously warm doorknob" }
+    ]
   }
 }
 ```

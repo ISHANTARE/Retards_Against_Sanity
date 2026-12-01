@@ -99,8 +99,7 @@ model MatchPlayer {
 ---
 
 ## 2. Default Seed Decks to Bundle
-When the database initializes, standard built-in decks are pre-populated:
-1. `deck_base_us`: Classic Base Pack (~500 white, ~100 black cards).
-2. `deck_absurd`: Absurd Edition.
-3. `deck_college_chaos`: Campus & University Dark Humor.
-4. `deck_tech_degenerates`: Coding, tech culture, and startup roasts.
+When the database initializes, **52 official CAH decks** (3,400+ Black and White cards) are pre-populated from the curated dataset derived from `ScrapedData/Cards_Against_Humanity.xlsx`, including:
+- Core Base Sets: `deck_us` (Main US Edition), `deck_uk` (UK Edition), `deck_ca` (Canada Edition), `deck_au` (Australia Edition), `deck_intl` (International Edition).
+- Major Expansion Boxes: `deck_red` (Red Box), `deck_blue` (Blue Box), `deck_green` (Green Box), `deck_absrd` (Absurd Box).
+- Official Mini-Packs & Specials: `deck_pride` (Pride Pack), `deck_90s` (90s Nostalgia), `deck_2000s` (2000s Nostalgia), `deck_coleg` (College Pack), `deck_geek`, `deck_weed`, `deck_scifi`, `deck_food`, `deck_dad`, `deck_holiday_*`, `deck_pax_*`, and more.

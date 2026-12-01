@@ -13,6 +13,8 @@ import { createServer } from 'http';
 import { Server } from 'socket.io';
 import cors from 'cors';
 import { decksRouter } from './routes/decks';
+import { registerSocketHandlers } from './socketHandler';
+import { roomManager } from './engine';
 import type { ClientToServerEvents, ServerToClientEvents } from '@ras/shared';
 
 // ─── Configuration ───────────────────────────────────────────────────────────
@@ -47,7 +49,7 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
 app.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
-    activeRooms: 0, // TODO: Wire to room manager in Phase 5
+    activeRooms: roomManager.activeRoomCount,
     version: '0.1.0',
     uptime: Math.floor(process.uptime()),
   });
@@ -63,20 +65,11 @@ app.use((_req, res) => {
   res.status(404).json({ error: 'Not found' });
 });
 
-// ─── WebSocket Connection Handler ────────────────────────────────────────────
+// ─── WebSocket Event Handlers ────────────────────────────────────────────────
+// All game event handling (CREATE_ROOM, JOIN_ROOM, SUBMIT_CARD, etc.) is
+// registered via the socketHandler module. See: src/socketHandler.ts
 
-io.on('connection', (socket) => {
-  console.log(`[+] Player connected: ${socket.id}`);
-
-  // ── All game event handlers will be registered here in Phase 3+ ──
-  // e.g. socket.on('CREATE_ROOM', (payload) => { ... });
-  //      socket.on('JOIN_ROOM', (payload) => { ... });
-  //      socket.on('SUBMIT_CARD', (payload) => { ... });
-
-  socket.on('disconnect', (reason) => {
-    console.log(`[-] Player disconnected: ${socket.id} (${reason})`);
-  });
-});
+registerSocketHandlers(io);
 
 // ─── Start Server ────────────────────────────────────────────────────────────
 

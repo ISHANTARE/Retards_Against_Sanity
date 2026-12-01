@@ -59,7 +59,9 @@ To ensure the game is 100% cost-free to host indefinitely while delivering high-
 
 ---
 
-## 3. The 7-Phase Event-Driven Game Loop
+## 3. Vanilla Base & Modular Architecture ("Vanilla by Default, Chaos by Choice")
+
+The core game engine runs **100% pure Vanilla Cards Against Humanity** (Black prompt cards + White answer cards only) when no mods are enabled. Every power-up, special card type, rule modifier, and alternate game mode is an **opt-in add-on** toggled in the room lobby.
 
 Every round strictly adheres to an authoritative 7-phase lifecycle hook system, ensuring any combination of mods and power-ups execute without race conditions or game-breaking state desync:
 
@@ -71,18 +73,21 @@ Every round strictly adheres to an authoritative 7-phase lifecycle hook system, 
 
 1. **Phase 1: Round Init**
    - Active judge rotates. Black card drawn.
-   - Passive triggers fire (*Plot Twist*, *Apocalypse Mode* escalations).
+   - If **Event Cards** mod is enabled, 1 Event Card is drawn alongside the Black Card.
+   - If **Character Cards** / **Villain Mode** / **The Traitor** are enabled, role cards are assigned visually upon judge selection.
+   - Passive triggers fire (*Plot Twist*, *Apocalypse Mode* escalations, EMP/Tinfoil Hat decay).
 2. **Phase 2: Prompt Reveal**
-   - Black card displays with animated slam.
-   - *Wildcards* or *Villain Mode* personality modifiers take effect.
+   - Black card (and active Event/Character cards, if enabled) display with animated slam.
 3. **Phase 3: Submission Window**
-   - Players select white card(s) from hand.
+   - Players select white card(s) from hand (including **Wild White Cards** like *Blank* or *Impersonate* if the Wild Cards mod is enabled).
    - Timers run (*Speedrun* mod enforces 10s countdown).
-   - Side-Deck Pull available: Pay 1 point to draw 2 extra cards (no negative point balances allowed).
+   - Side-Deck Pull available: Pay 1 point to pull 2 extra cards from the communal deck (no negative point balances allowed).
+   - **Double Down:** If *The Double Down* mod is enabled, each player starts with 1 default Double Down chance; if *Power-Ups* are enabled, players can also pull *Double Down* power-up cards from the deck to use it again. Disabled in Vanilla.
 4. **Phase 4: Interception & Chaos Window**
    - Cards are locked face-down on the table.
-   - Offensive power-ups can trigger: *Steal Your Answer*, *The Nuclear Option*, or *The Auction* wagers.
+   - If enabled, offensive power-ups (*Steal Your Answer*, *The Nuclear Option*, *X-Ray Specs*) and *The Auction* wagers trigger here.
 5. **Phase 5: Deliberation & Objection**
+   - Impersonate Wild Cards resolve to their target's submitted answer.
    - Judge flips and reads submitted cards.
    - **The Defense Attorney Mod:** Judge selects their Top 2 finalists. A configurable timer (default 60s) activates for oral or in-game chat defense/cross-examination. Judge then confirms the winner.
 6. **Phase 6: Verdict & Veto**
@@ -91,46 +96,68 @@ Every round strictly adheres to an authoritative 7-phase lifecycle hook system, 
    - *The People's Court* allows a 66% majority vote among players to overturn the judge's decision.
 7. **Phase 7: Scoring & Decay**
    - Points credited. Wagers settled.
-   - *Survival Mode* checks consecutive loss streaks.
-   - Fresh white cards dealt to replenish hands to baseline (default: 7 or 10 cards).
+   - *Survival Mode* / *Last Man Standing* evaluate streaks or eliminations.
+   - Fresh cards dealt from the communal draw deck to replenish hands (containing White Cards, plus randomized Power-Up cards when the Power-Ups mod is enabled).
 
 ---
 
-## 4. Power-Up System & Rarity Economy
+## 4. Add-On Card Systems & Power-Up Taxonomy
 
-### 4.1 Starting Allocation & Inventory Limit
-- **Initial Allocation:** Scaled by match length (e.g., 1 starting power-up for a 10-round game; 2 starting power-ups for a 15-round game).
-- **Deck Distribution:** Power-ups appear as weighted, rare cards shuffled directly into the communal drawing deck.
-- **Inventory Cap:** Maximum **5 power-ups** per player.
-- **Burn-to-Discard Mechanic:** If a player with 5 power-ups draws another, a modal prompts them to choose one card to incinerate. The selected card burns away in real-time flame particles.
+### 4.1 Distinct Add-On Systems (Opt-In Only)
+1. **Power-Up Cards** *(Modifier · Chaos · Punishment)*:
+   - Held in the player's separate Power-Up tray (max **5 slots**; burn-to-discard modal triggers on a 6th pull).
+   - When the **Power-Ups** mod is enabled, players can receive starting power-ups (scaled by match length: 1 for 10 rounds, 2 for 15 rounds) AND pull randomized/luck-based power-ups directly from the communal drawing deck.
+   - Grouped into 3 categories:
+     - **Modifier Cards:** Alter how answers are submitted or scored (*Double Down*, *Rhyme Time*).
+     - **Chaos Cards:** Tactical disruptions, counters, and resets (*EMP Jammer*, *NOPE!*, *Hand Knockout*, *The Reverse Card*, *Steal Your Answer*, *The Nuclear Option*, *X-Ray Specs*, *Card Mulligan*, *Tinfoil Hat*, *Black Market Pass*).
+     - **Punishment Cards:** Inflict penalties on opponents or losing players (*Hand Shackle*, *Cone of Shame*).
+2. **Event Cards** *(Table-Wide Round Rules)*:
+   - Drawn **alongside the Black Card** at the start of a round to alter rules for the entire table for that round (not held in player hands).
+3. **Character Cards** *(Visual Role Assignments)*:
+   - Shown visually as cards that assign a role or persona to the **Judge** or a **Player** when the judge is selected (e.g., *Villain Mode* personas, *The Traitor* saboteur, or round perks).
+4. **Wild Cards** *(Special White Cards)*:
+   - Mixed into players' White Card hands when enabled (e.g., *Blank White Card* for custom typed answers, *Impersonate Card* to copy a chosen player's submitted answer).
 
 ### 4.2 Power-Up Catalog
-| Power-Up | Type | Timing | Effect |
+| Power-Up | Group | Timing | Effect |
 | :--- | :--- | :--- | :--- |
-| **EMP Jammer** | Disruption | Start of Round | Disables all power-up usage lobby-wide for 2 consecutive rounds. |
-| **NOPE!** | Counter | Instant Reaction | Cancels an opponent's activated power-up (e.g., stops a Steal or Nuke). |
-| **Hand Knockout** | Attack | Submission Phase | Instantly discards 1 random card from every opponent's hand. |
-| **The Reverse Card** | Mutator | Post-Judging | Forces the judge to award the win to their 2nd place pick. |
-| **Steal Your Answer** | Heist | Interception | Steals an opponent's face-down submission; victim receives a 5s challenge window. |
-| **The Nuclear Option** | Reset | Interception | Incinerates all submitted cards, draws completely fresh hands, and restarts the round. |
-| **Card Mulligan** | Economy | Submission Phase | Discards player's entire white card hand and draws a fresh set for free. |
-| **X-Ray Specs** | Intel | Interception | Reveals 2 random face-down submissions before the judge flips them. |
-| **Double Down** | Gamble | Submission Phase | Allows submitting 2 answers. If neither wins, player loses 1 point (requires > 0 points). |
-| **Tinfoil Hat** | Defense | Passive | Grants immunity against Steals, Hand Knockouts, and EMPs for 3 rounds. |
-| **Black Market Pass** | Economy | Any | Grants 1 free Side-Deck pull (2 cards) without deducting a point. |
+| **Double Down** | Modifier | Submission / Instant | Grants +1 Double Down charge to submit 2 answers (lose 1 pt if neither wins). Players also start with 1 default charge when *The Double Down* mod is active. |
+| **Rhyme Time** | Modifier | Submission | Forces submitted answers in the round to fit a rhyming constraint. |
+| **EMP Jammer** | Chaos | Start of Round | Disables all power-up usage lobby-wide for 2 consecutive rounds. |
+| **NOPE!** | Chaos | Instant Reaction | Cancels an opponent's activated power-up (e.g., stops a Steal or Nuke). |
+| **Hand Knockout** | Chaos | Submission Phase | Instantly discards 1 random card from every opponent's hand. |
+| **The Reverse Card** | Chaos | Post-Judging | Forces the judge to award the win to their 2nd place pick. |
+| **Steal Your Answer** | Chaos | Interception | Steals an opponent's face-down submission; victim receives a 5s challenge window. |
+| **The Nuclear Option** | Chaos | Interception | Incinerates all submitted cards, draws completely fresh hands, and restarts the round. |
+| **Card Mulligan** | Chaos | Submission Phase | Discards player's entire white card hand and draws a fresh set for free. |
+| **X-Ray Specs** | Chaos | Interception | Reveals 2 random face-down submissions before the judge flips them. |
+| **Tinfoil Hat** | Chaos | Passive | Grants immunity against Steals, Hand Knockouts, and EMPs for 3 rounds. |
+| **Black Market Pass** | Chaos | Any | Grants 1 free Side-Deck pull (2 cards) without deducting a point. |
+| **Hand Shackle** | Punishment | Interception / Any | Target opponent's max hand size drops by 1 for the next round. |
+| **Cone of Shame** | Punishment | Post-Judging | Brands a non-winning opponent with the Cone of Shame and deducts 1 point (floored at 0). |
 
 ---
 
-## 5. Game Modes & Modifiers Catalog
+## 5. Spice Modifiers & Game Modes Catalog
 
-All modes can be toggled independently or combined in custom lobbies:
+All mods and modes can be toggled independently or combined in custom lobbies:
+
+### 5.1 Spice Modifiers (Round-Level Add-Ons)
 - **The Defense Attorney:** Judge selects Top 2. Finalists get 60 seconds (customizable) to debate via text chat or voice. The judge re-evaluates and locks the winner.
-- **The People’s Court:** Non-judges can initiate a mob vote to veto an egregious judge decision with a 66% supermajority.
+- **The People's Court:** Non-judges can initiate a mob vote to veto an egregious judge decision with a 66% supermajority.
 - **The Traitor:** A randomly designated secret saboteur earns bonus points if the judge selects the objectively worst answer.
 - **The Auction:** Players wager up to 2 points on their own submission for double payoff or loss upon defeat.
-- **Speedrun:** 10-second submission window; hesitation triggers an automatic random card drop.
+- **The Double Down:** Every player starts with 1 default Double Down chance; extra Double Down power-ups can be pulled from the deck if Power-Ups are enabled.
+
+### 5.2 Game Modes (Session-Level Overhauls)
 - **Apocalypse Mode:** Every 5 rounds, a permanent, escalating mutator is injected into the match.
-- **Survival Mode:** Failing to score for 3 consecutive rounds permanently reduces max hand size by 1 card.
+- **Last Man Standing:** Every round, the worst answer gets eliminated. Three eliminations and you're out.
+- **Villain Mode:** The judge is secretly assigned a Villain Character personality and must judge according to that personality.
+- **Unhinged Debate:** Two players must argue opposite sides of an absurd proposition using their cards.
+- **Speedrun:** 10-second submission window; hesitation triggers an automatic random card drop.
+- **Black Market:** Players can trade, auction, or negotiate white cards before submitting.
+- **Survival Mode:** Winning gives you a point, but losing 3 consecutive rounds permanently reduces max hand size by 1 card.
+- **The Final Boss:** The player with the most points becomes the final judge, and everyone else gets one attempt to defeat them.
 - **Plot Twist:** Every 3 rounds, introduces a mandatory comedic constraint (e.g., literal interpretation, worst answer wins).
 
 ---
@@ -150,8 +177,8 @@ All modes can be toggled independently or combined in custom lobbies:
 
 ## 7. Deck Builder & Developer Extensibility
 
-### 7.1 Card & Deck Schema
-All game data is serialized in clean, extensible JSON formats:
+### 7.1 Card & Deck Schema (Black & White Cards Only)
+Official and custom community decks contain strictly **Black Cards** and **White Cards**. Power-ups, Event Cards, Character Cards, and Wild Cards are system-level add-ons toggled via room mods, never bundled inside custom user decks:
 ```typescript
 interface CardDeck {
   id: string;
@@ -161,7 +188,6 @@ interface CardDeck {
   isPublic: boolean;
   blackCards: Array<{ text: string; pick: number }>;
   whiteCards: string[];
-  customPowerups?: string[];
 }
 ```
 

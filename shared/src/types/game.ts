@@ -39,19 +39,42 @@ export enum GamePhase {
 }
 
 /**
- * Toggleable game modes / modifiers. Each can be enabled independently.
- * The server's hook engine checks which mods are active during each phase.
+ * Tier classification for every toggleable option in a room lobby.
+ * - ADDON_CARD: Enables extra non-vanilla card systems (Power-Ups, Events, Wilds, Characters)
+ * - SPICE_MOD: Round-level rule modifiers layered onto standard CAH
+ * - GAME_MODE: Session-level game modes that reshape match structure
+ */
+export type ModTier = 'ADDON_CARD' | 'SPICE_MOD' | 'GAME_MODE';
+
+/**
+ * Toggleable game mods, add-on card systems, and alternate game modes.
+ * Vanilla CAH has `activeMods = []`. Every extra mechanic is opt-in.
  *
- * See: docs/GAME_DESIGN_DOCUMENT.md § 5
+ * See: docs/GAME_DESIGN_DOCUMENT.md § 4 & § 5
  */
 export enum GameMod {
+  // ── Add-On Card Systems ──────────────────────────────────────────────────
+  POWERUPS = 'POWERUPS',
+  EVENT_CARDS = 'EVENT_CARDS',
+  WILD_CARDS = 'WILD_CARDS',
+  CHARACTER_CARDS = 'CHARACTER_CARDS',
+
+  // ── Spice Modifiers (Round-Level) ────────────────────────────────────────
   DEFENSE_ATTORNEY = 'DEFENSE_ATTORNEY',
   PEOPLES_COURT = 'PEOPLES_COURT',
   THE_TRAITOR = 'THE_TRAITOR',
   THE_AUCTION = 'THE_AUCTION',
-  SPEEDRUN = 'SPEEDRUN',
+  THE_DOUBLE_DOWN = 'THE_DOUBLE_DOWN',
+
+  // ── Game Modes (Session-Level) ───────────────────────────────────────────
   APOCALYPSE_MODE = 'APOCALYPSE_MODE',
+  LAST_MAN_STANDING = 'LAST_MAN_STANDING',
+  VILLAIN_MODE = 'VILLAIN_MODE',
+  UNHINGED_DEBATE = 'UNHINGED_DEBATE',
+  SPEEDRUN = 'SPEEDRUN',
+  BLACK_MARKET = 'BLACK_MARKET',
   SURVIVAL_MODE = 'SURVIVAL_MODE',
+  THE_FINAL_BOSS = 'THE_FINAL_BOSS',
   PLOT_TWIST = 'PLOT_TWIST',
 }
 
@@ -96,7 +119,12 @@ export type AnimationCue =
   | 'MULLIGAN_SWEEP'
   | 'DOUBLE_DOWN_GAMBLE'
   | 'AUCTION_BID'
-  | 'SIDE_DECK_DRAW';
+  | 'SIDE_DECK_DRAW'
+  | 'EVENT_CARD_FLIP'
+  | 'CHARACTER_REVEAL'
+  | 'WILD_IMPERSONATE'
+  | 'PUNISHMENT_STRIKE'
+  | 'RHYME_TIME_ALERT';
 
 /**
  * Audio cue identifiers. The client's Howler.js sound engine maps these
@@ -124,7 +152,11 @@ export type AudioCue =
   | 'SFX_CROWD_BOO'
   | 'SFX_TINFOIL_CRINKLE'
   | 'SFX_MULLIGAN_SWOOSH'
-  | 'SFX_COIN_FLIP';
+  | 'SFX_COIN_FLIP'
+  | 'SFX_EVENT_FANFARE'
+  | 'SFX_CHARACTER_STING'
+  | 'SFX_IMPERSONATE'
+  | 'SFX_PUNISHMENT_BUZZ';
 
 /** AFK judge resolution actions. */
 export type AfkAction = 'ASSIGN_RANDOM' | 'WAIT_FOR_JUDGE';

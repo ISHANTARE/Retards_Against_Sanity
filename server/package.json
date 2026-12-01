@@ -8,7 +8,8 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "seed": "prisma db seed",
-    "test": "tsx test/edge_cases.test.ts"
+    "test": "tsx test/edge_cases.test.ts && tsx test/game_engine.test.ts",
+    "test:engine": "tsx test/game_engine.test.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

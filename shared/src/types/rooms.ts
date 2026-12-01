@@ -3,6 +3,7 @@
 // =============================================================================
 
 import type { GamePhase, GameMod } from './game';
+import type { PowerUpGroup } from './cards';
 import type { Player } from './player';
 
 /** Room visibility / access control. */
@@ -22,7 +23,13 @@ export interface RoomSettings {
   defenseTimerSeconds: number;
   /** Default number of white cards per hand (typically 7 or 10). */
   handSize: number;
+  /** Empty array = 100% pure Vanilla CAH. */
   activeMods: GameMod[];
+  /**
+   * Which power-up categories can appear when GameMod.POWERUPS is active.
+   * Defaults to ['MODIFIER', 'CHAOS', 'PUNISHMENT'].
+   */
+  enabledPowerUpGroups?: PowerUpGroup[];
   selectedDeckIds: string[];
   visibility: RoomVisibility;
   /** Required to join a private room. */

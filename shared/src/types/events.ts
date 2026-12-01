@@ -6,7 +6,16 @@
 // =============================================================================
 
 import type { GamePhase, PlotTwistType, AnimationCue, AudioCue, AfkAction } from './game';
-import type { BlackCard, WhiteCard, PowerUpCard, PowerUpType, Submission } from './cards';
+import type {
+  BlackCard,
+  WhiteCard,
+  PowerUpCard,
+  PowerUpType,
+  EventCard,
+  CharacterCard,
+  WildCardOverride,
+  Submission,
+} from './cards';
 import type { Player } from './player';
 import type { RoomSettings } from './rooms';
 
@@ -44,6 +53,8 @@ export interface SubmitCardPayload {
   whiteCardIds: string[];
   /** True if the player activated Double Down for this submission. */
   isDoubleDown: boolean;
+  /** Present when submitting Wild White Cards (BLANK / IMPERSONATE). */
+  wildOverrides?: WildCardOverride[];
 }
 
 /**
@@ -52,7 +63,7 @@ export interface SubmitCardPayload {
  */
 export interface ActivatePowerUpPayload {
   powerUpId: string;
-  /** Required for targeted power-ups (e.g. Steal Your Answer). */
+  /** Required for targeted power-ups (e.g. Steal Your Answer, Hand Shackle). */
   targetPlayerId?: string;
 }
 
@@ -66,6 +77,11 @@ export interface DiscardPowerUpPayload {
 
 /** Judge selects the winning submission. */
 export interface JudgePickWinnerPayload {
+  submissionId: string;
+}
+
+/** Judge marks the worst submission (for Last Man Standing / The Traitor). */
+export interface JudgeMarkWorstPayload {
   submissionId: string;
 }
 
@@ -146,6 +162,10 @@ export interface RoundStartPayload {
   judgePlayerId: string;
   blackCard: BlackCard;
   activePlotTwist: PlotTwistType | null;
+  /** Round-wide Event Card drawn alongside the black card (if EVENT_CARDS mod enabled). */
+  activeEventCard: EventCard | null;
+  /** Judge Character Card (e.g. Villain persona, if VILLAIN_MODE / CHARACTER_CARDS enabled). */
+  judgeCharacterCard: CharacterCard | null;
   /** Remaining rounds where power-ups are disabled (from EMP Jammer). */
   powerupsDisabledRoundsLeft: number;
 }
@@ -157,6 +177,10 @@ export interface RoundStartPayload {
 export interface HandUpdatePayload {
   whiteCards: WhiteCard[];
   powerUps: PowerUpCard[];
+  /** Remaining Double Down charges available to this player. */
+  doubleDownCharges: number;
+  /** Assigned Character Card for this player (including secret Traitor role). */
+  assignedCharacterCard: CharacterCard | null;
   sideDeckDrawAvailable: boolean;
 }
 
@@ -273,6 +297,7 @@ export interface ClientToServerEvents {
   ACTIVATE_POWERUP: (payload: ActivatePowerUpPayload) => void;
   DISCARD_POWERUP: (payload: DiscardPowerUpPayload) => void;
   JUDGE_PICK_WINNER: (payload: JudgePickWinnerPayload) => void;
+  JUDGE_MARK_WORST: (payload: JudgeMarkWorstPayload) => void;
   JUDGE_PICK_FINALISTS: (payload: JudgePickFinalistsPayload) => void;
   CAST_VETO_VOTE: (payload: CastVetoVotePayload) => void;
   TRIGGER_AFK_ACTION: (payload: TriggerAfkActionPayload) => void;

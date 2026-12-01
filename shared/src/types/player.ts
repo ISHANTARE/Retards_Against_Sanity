@@ -2,7 +2,7 @@
 // player.ts — Player state and hand types
 // =============================================================================
 
-import type { WhiteCard, PowerUpCard } from './cards';
+import type { WhiteCard, PowerUpCard, CharacterCard } from './cards';
 
 /** Player connection / participation status. */
 export enum PlayerStatus {
@@ -26,8 +26,14 @@ export interface Player {
   isJudge: boolean;
   /** Consecutive rounds without winning — tracked for Survival Mode. */
   consecutiveLosses: number;
-  /** Current maximum hand size (can shrink in Survival Mode). */
+  /** Current maximum hand size (can shrink in Survival Mode or Hand Shackle). */
   handSize: number;
+  /** Strikes accumulated in Last Man Standing mode (3 strikes = eliminated). */
+  strikes: number;
+  /** True if eliminated in Last Man Standing mode (spectating rest of match). */
+  isEliminated: boolean;
+  /** Public Character Card (null if none or if secret like The Traitor). */
+  activeCharacterCard: CharacterCard | null;
 }
 
 /**
@@ -37,6 +43,10 @@ export interface Player {
 export interface PlayerHand {
   whiteCards: WhiteCard[];
   powerUps: PowerUpCard[];
+  /** Remaining Double Down charges (1 by default if THE_DOUBLE_DOWN mod is active). */
+  doubleDownCharges: number;
+  /** Assigned Character Card (includes secret roles like The Traitor). */
+  assignedCharacterCard: CharacterCard | null;
   /** False if the player has 0 points (can't afford the 1-pt side-deck cost). */
   sideDeckDrawAvailable: boolean;
 }
