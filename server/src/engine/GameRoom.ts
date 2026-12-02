@@ -51,6 +51,8 @@ import type {
   PowerUpLimitExceededPayload,
   XRayRevealPayload,
   WhiteCardChoice,
+  GameStateSnapshot,
+  PlayerLeftPayload,
 } from '@ras/shared';
 import {
   CardPool,
@@ -117,6 +119,10 @@ export interface InternalPlayer {
 
   // Reconnection
   sessionToken: string;
+  /** When the player's connection dropped (ms epoch); null while connected. */
+  disconnectedAt: number | null;
+  /** True once the player chose to leave (or was kicked): their seat can't be reclaimed. */
+  hasLeft: boolean;
 }
 
 // ─── Room Configuration ──────────────────────────────────────────────────────
@@ -160,6 +166,29 @@ function clampSetting(
 }
 
 const KNOWN_MODS = new Set<string>(Object.values(GameMod));
+
+/** Bounds-checks every numeric setting and filters mods (defence in depth). */
+function normalizeSettings(merged: RoomSettings): RoomSettings {
+  const defaults = defaultSettings();
+  return {
+    ...merged,
+    password: merged.password || undefined,
+    activeMods: [...new Set(merged.activeMods ?? [])].filter((m) => KNOWN_MODS.has(m)),
+    maxRounds: clampSetting(merged.maxRounds, SETTINGS_LIMITS.maxRounds, defaults.maxRounds),
+    maxPlayers: clampSetting(merged.maxPlayers, SETTINGS_LIMITS.maxPlayers, defaults.maxPlayers),
+    handSize: clampSetting(merged.handSize, SETTINGS_LIMITS.handSize, defaults.handSize),
+    turnTimerSeconds: clampSetting(
+      merged.turnTimerSeconds,
+      SETTINGS_LIMITS.turnTimerSeconds,
+      defaults.turnTimerSeconds,
+    ),
+    defenseTimerSeconds: clampSetting(
+      merged.defenseTimerSeconds,
+      SETTINGS_LIMITS.defenseTimerSeconds,
+      defaults.defenseTimerSeconds,
+    ),
+  };
+}
 
 // =============================================================================
 // GameRoom Class
@@ -211,6 +240,29 @@ export class GameRoom {
   /** When the cards were revealed this round (ms epoch), for the AFK grace period. */
   private deliberationStartedAt: number | null = null;
 
+  // ── Protocol v2 state ────────────────────────────────────────────────────
+  /** When the current phase's timer fires (ms epoch). Set by the socket layer. */
+  phaseEndsAt: number | null = null;
+  /** Submission IDs in the order they were revealed to the judge. */
+  private revealOrder: string[] = [];
+  /** Open People's Court veto window, if any. */
+  private vetoWindow: { initialWinnerId: string; requiredVotes: number } | null = null;
+  /** The last round's result, shown during ROUND_RESULTS. */
+  lastRoundResult: RoundEndPayload | null = null;
+  /** The final scoreboard, shown during GAME_OVER. */
+  finalScores: GameOverPayload | null = null;
+  /** When the game ended (ms epoch), for closing finished rooms. */
+  gameOverAt: number | null = null;
+  /** Since when nobody has been connected (ms epoch), for closing abandoned rooms. */
+  emptySince: number | null = null;
+  /** The mods the host chose (Apocalypse Mode adds more during play). */
+  private baseActiveMods: GameMod[] = [];
+  /** The cards loaded for this room, kept so "play again" can reshuffle them. */
+  private loadedCards: {
+    black: Array<{ id: string; text: string; pickCount: number }>;
+    white: Array<{ id: string; text: string; wildType?: WhiteCard['wildType'] }>;
+  } | null = null;
+
   // ── People's Court state ─────────────────────────────────────────────────
   private vetoVotes: Map<string, boolean> = new Map();
 
@@ -234,27 +286,10 @@ export class GameRoom {
 
   constructor(settingsOverride?: Partial<RoomSettings>) {
     this.roomCode = generateRoomCode();
-    const defaults = defaultSettings();
-    const merged = { ...defaults, ...settingsOverride };
     // Socket input is already validated by Zod; this is defence in depth for
     // any other caller (tests, future admin tools).
-    this.settings = {
-      ...merged,
-      activeMods: [...new Set(merged.activeMods ?? [])].filter((m) => KNOWN_MODS.has(m)),
-      maxRounds: clampSetting(merged.maxRounds, SETTINGS_LIMITS.maxRounds, defaults.maxRounds),
-      maxPlayers: clampSetting(merged.maxPlayers, SETTINGS_LIMITS.maxPlayers, defaults.maxPlayers),
-      handSize: clampSetting(merged.handSize, SETTINGS_LIMITS.handSize, defaults.handSize),
-      turnTimerSeconds: clampSetting(
-        merged.turnTimerSeconds,
-        SETTINGS_LIMITS.turnTimerSeconds,
-        defaults.turnTimerSeconds,
-      ),
-      defenseTimerSeconds: clampSetting(
-        merged.defenseTimerSeconds,
-        SETTINGS_LIMITS.defenseTimerSeconds,
-        defaults.defenseTimerSeconds,
-      ),
-    };
+    this.settings = normalizeSettings({ ...defaultSettings(), ...settingsOverride });
+    this.baseActiveMods = [...this.settings.activeMods];
   }
 
   /** Settings safe to send to clients: the room password is never included. */
@@ -303,6 +338,8 @@ export class GameRoom {
       activeCharacterCard: null,
       tinfoilHatRoundsLeft: 0,
       sessionToken,
+      disconnectedAt: null,
+      hasLeft: false,
     };
 
     this.players.set(id, player);
@@ -336,11 +373,15 @@ export class GameRoom {
    * - Reassigns host if needed.
    * - If in SUBMISSION and all remaining active non-judges submitted, advances to INTERCEPTION.
    */
-  disconnectPlayer(playerId: string): GameEvent[] {
+  disconnectPlayer(
+    playerId: string,
+    reason: PlayerLeftPayload['reason'] = 'disconnected',
+  ): GameEvent[] {
     const player = this.players.get(playerId);
     if (!player) return [];
 
     player.status = PlayerStatus.DISCONNECTED;
+    player.disconnectedAt = Date.now();
 
     const events: GameEvent[] = [];
     let newHostId: string | undefined;
@@ -359,7 +400,7 @@ export class GameRoom {
       event: 'PLAYER_LEFT',
       payload: {
         playerId,
-        reason: 'disconnected',
+        reason,
         newHostId,
       },
     });
@@ -424,9 +465,10 @@ export class GameRoom {
     const player = Array.from(this.players.values()).find(
       (p) => p.sessionToken === reconnectToken,
     );
-    if (!player) return null;
+    if (!player || player.hasLeft) return null;
 
     const previousSocketId = player.socketId;
+    player.disconnectedAt = null;
     player.socketId = socketId;
 
     const events: GameEvent[] = [];
@@ -494,17 +536,21 @@ export class GameRoom {
   /**
    * Removes a player from the room. Returns events to emit.
    */
-  removePlayer(playerId: string): GameEvent[] {
+  removePlayer(playerId: string, reason: PlayerLeftPayload['reason'] = 'left'): GameEvent[] {
     const player = this.players.get(playerId);
     if (!player) return [];
 
     this.players.delete(playerId);
+    this.playerOrder = this.playerOrder.filter((id) => id !== playerId);
 
     const events: GameEvent[] = [];
     let newHostId: string | undefined;
 
     if (player.isHost && this.players.size > 0) {
-      const nextHost = this.players.values().next().value!;
+      // Prefer someone who is actually connected.
+      const nextHost =
+        Array.from(this.players.values()).find((p) => p.status === PlayerStatus.CONNECTED) ??
+        this.players.values().next().value!;
       nextHost.isHost = true;
       newHostId = nextHost.id;
     }
@@ -512,13 +558,138 @@ export class GameRoom {
     events.push({
       target: 'all',
       event: 'PLAYER_LEFT',
-      payload: {
-        playerId,
-        reason: 'left',
-        newHostId,
-      },
+      payload: { playerId, reason, newHostId } satisfies PlayerLeftPayload,
     });
 
+    return events;
+  }
+
+  /**
+   * A player leaves (or is kicked). In the lobby they're removed outright.
+   * Mid-game their seat is closed: they count as disconnected, their score
+   * stays on the board, and their reconnect token stops working.
+   */
+  leavePlayer(playerId: string, reason: 'left' | 'kicked'): GameEvent[] {
+    const player = this.players.get(playerId);
+    if (!player) return [];
+    if (this.phase === GamePhase.LOBBY) return this.removePlayer(playerId, reason);
+
+    player.hasLeft = true;
+    player.sessionToken = secureToken(); // the old token can never reclaim the seat
+    return this.disconnectPlayer(playerId, reason);
+  }
+
+  /**
+   * Removes players whose connection has been gone too long: 60 s in the
+   * lobby, 15 min mid-game. Finished games keep everyone on the scoreboard.
+   */
+  purgeDisconnected(now: number = Date.now()): GameEvent[] {
+    if (this.phase === GamePhase.GAME_OVER) return [];
+    const graceMs =
+      this.phase === GamePhase.LOBBY
+        ? GAME_DEFAULTS.LOBBY_DISCONNECT_GRACE_SECONDS * 1000
+        : GAME_DEFAULTS.RECONNECT_TOKEN_TTL_MINUTES * 60_000;
+
+    const events: GameEvent[] = [];
+    for (const p of Array.from(this.players.values())) {
+      if (p.status !== PlayerStatus.DISCONNECTED || p.disconnectedAt === null) continue;
+      if (now - p.disconnectedAt >= graceMs) {
+        events.push(...this.removePlayer(p.id, 'disconnected'));
+      }
+    }
+    return events;
+  }
+
+  /**
+   * Host changes settings in the lobby. Values are normalised like at room
+   * creation. `decksChanged` tells the caller to reload the room's cards.
+   */
+  updateSettings(partial: Partial<RoomSettings>): {
+    ok: boolean;
+    error?: string;
+    decksChanged: boolean;
+  } {
+    if (this.phase !== GamePhase.LOBBY) {
+      return { ok: false, error: 'Settings can only be changed in the lobby.', decksChanged: false };
+    }
+    if (partial.maxPlayers !== undefined && partial.maxPlayers < this.players.size) {
+      return {
+        ok: false,
+        error: `There are already ${this.players.size} players in the room.`,
+        decksChanged: false,
+      };
+    }
+
+    const oldDecks = JSON.stringify(this.settings.selectedDeckIds);
+    this.settings = normalizeSettings({ ...this.settings, ...partial });
+    this.baseActiveMods = [...this.settings.activeMods];
+    for (const p of this.players.values()) p.handSize = this.settings.handSize;
+
+    return { ok: true, decksChanged: JSON.stringify(this.settings.selectedDeckIds) !== oldDecks };
+  }
+
+  /**
+   * "Play again": back to the lobby with everyone still connected. Scores,
+   * hands, power-ups and the card pool are reset; Apocalypse additions are
+   * dropped so the host's original mods apply again.
+   */
+  resetForNewGame(): GameEvent[] {
+    if (this.phase !== GamePhase.GAME_OVER) return [];
+
+    const events: GameEvent[] = [];
+    for (const p of Array.from(this.players.values())) {
+      if (p.status === PlayerStatus.DISCONNECTED) {
+        events.push(...this.removePlayer(p.id, 'disconnected'));
+      }
+    }
+
+    for (const p of this.players.values()) {
+      Object.assign(p, {
+        score: 0,
+        status: PlayerStatus.CONNECTED,
+        isJudge: false,
+        hand: [],
+        powerUps: [],
+        doubleDownCharges: 0,
+        gamblerBonusThisRound: false,
+        pendingPowerUpOverflow: null,
+        pendingWhiteChoice: null,
+        sideDeckPullsThisRound: 0,
+        consecutiveLosses: 0,
+        handSize: this.settings.handSize,
+        strikes: 0,
+        isEliminated: false,
+        activeCharacterCard: null,
+        tinfoilHatRoundsLeft: 0,
+      } satisfies Partial<InternalPlayer>);
+    }
+    if (this.players.size > 0 && ![...this.players.values()].some((p) => p.isHost)) {
+      this.players.values().next().value!.isHost = true;
+    }
+
+    this.settings.activeMods = [...this.baseActiveMods];
+    this.phase = GamePhase.LOBBY;
+    this.currentRound = 0;
+    this.judgeIndex = -1;
+    this.playerOrder = [];
+    this.currentJudgeId = null;
+    this.currentBlackCard = null;
+    this.submissions.clear();
+    this.secondAnswers.clear();
+    this.activePlotTwist = null;
+    this.activeEventCard = null;
+    this.judgeCharacterCard = null;
+    this.empRoundsRemaining = 0;
+    this.roundHistory = [];
+    this.revealOrder = [];
+    this.vetoWindow = null;
+    this.lastRoundResult = null;
+    this.finalScores = null;
+    this.gameOverAt = null;
+    this.phaseEndsAt = null;
+    if (this.loadedCards) {
+      this.cardPool.init(this.loadedCards.black, this.loadedCards.white);
+    }
     return events;
   }
 
@@ -534,6 +705,7 @@ export class GameRoom {
     blackCards: Array<{ id: string; text: string; pickCount: number }>,
     whiteCards: Array<{ id: string; text: string; wildType?: WhiteCard['wildType'] }>,
   ): void {
+    this.loadedCards = { black: [...blackCards], white: [...whiteCards] };
     this.cardPool.init(blackCards, whiteCards);
   }
 
@@ -596,6 +768,10 @@ export class GameRoom {
    */
   startNextRound(): GameEvent[] {
     this.currentRound++;
+    // Last round's answers leave the table (they were on show during results).
+    for (const sub of this.allSubmissions()) {
+      this.discardSubmissionCards(sub);
+    }
     this.submissions.clear();
     this.secondAnswers.clear();
     this.vetoVotes.clear();
@@ -606,6 +782,9 @@ export class GameRoom {
     this.reverseCardActive = false;
     this.defenseFinalistIds = null;
     this.deliberationStartedAt = null;
+    this.revealOrder = [];
+    this.vetoWindow = null;
+    this.lastRoundResult = null;
     this.traitorId = null;
     this.activeEventCard = null;
     this.judgeCharacterCard = null;
@@ -1150,6 +1329,7 @@ export class GameRoom {
     }
 
     const submissionsList = shuffle(this.allSubmissions());
+    this.revealOrder = submissionsList.map((s) => s.submissionId);
 
     // Anonymous: no player IDs and no Double Down flag (two flagged entries
     // would tell the judge they came from the same player).
@@ -1236,6 +1416,7 @@ export class GameRoom {
         const requiredVotes = Math.ceil(
           nonJudgePlayers.length * GAME_DEFAULTS.PEOPLES_COURT_THRESHOLD,
         );
+        this.vetoWindow = { initialWinnerId: winningSub.playerId, requiredVotes };
 
         events.push({
           target: 'all',
@@ -1506,10 +1687,8 @@ export class GameRoom {
       }
     }
 
-    // ── Discard submitted white cards & black card back to pool ──────────
-    for (const sub of this.allSubmissions()) {
-      this.discardSubmissionCards(sub);
-    }
+    // ── Black card back to the pool. The submitted white cards stay on the
+    //    table for the results pause; startNextRound() discards them. ──────
     if (this.currentBlackCard) {
       this.cardPool.discardBlackCard(this.currentBlackCard);
     }
@@ -1537,10 +1716,18 @@ export class GameRoom {
 
     events.push({ target: 'all', event: 'ROUND_END', payload: roundEndPayload });
 
-    // ── Start next round (replenishes hands + possibly pulls powerups) ───
-    events.push(...this.startNextRound());
+    // ── Results pause: show the winner; the socket layer's timer then calls
+    //    advanceFromResults() to start the next round (or end the game). ──
+    this.phase = GamePhase.ROUND_RESULTS;
+    this.lastRoundResult = roundEndPayload;
 
     return events;
+  }
+
+  /** Leaves the ROUND_RESULTS pause: starts the next round, or ends the game. */
+  advanceFromResults(): GameEvent[] {
+    if (this.phase !== GamePhase.ROUND_RESULTS) return [];
+    return this.startNextRound();
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1567,6 +1754,10 @@ export class GameRoom {
       winnerId: winner?.id ?? '',
       winnerName: winner?.name ?? '',
     };
+
+    this.finalScores = payload;
+    this.gameOverAt = Date.now();
+    this.lastRoundResult = null;
 
     return [{ target: 'all', event: 'GAME_OVER', payload }];
   }
@@ -2023,6 +2214,69 @@ export class GameRoom {
       sideDeckDrawAvailable: this.canSideDeckDraw(player),
       pendingWhiteChoice: player.pendingWhiteChoice,
       pendingPowerUp: player.pendingPowerUpOverflow,
+    };
+  }
+
+  /**
+   * Protocol v2: everything `playerId` may see right now. Hidden information
+   * (other hands, who submitted what before the verdict, the Villain persona,
+   * the room password) is never included.
+   */
+  buildSnapshot(playerId: string, now: number = Date.now()): GameStateSnapshot {
+    const me = this.players.get(playerId);
+    if (!me) throw new Error(`No player ${playerId} in room ${this.roomCode}`);
+
+    const revealPhases: GamePhase[] = [
+      GamePhase.DELIBERATION,
+      GamePhase.VERDICT_AND_VETO,
+      GamePhase.SCORE_AND_DECAY,
+      GamePhase.ROUND_RESULTS,
+    ];
+    const revealedSubmissions =
+      revealPhases.includes(this.phase) && this.revealOrder.length > 0
+        ? this.revealOrder
+            .map((id) => this.findSubmission(id))
+            .filter((s): s is Submission => Boolean(s))
+            .map((s) => ({ submissionId: s.submissionId, whiteCards: s.whiteCards }))
+        : null;
+
+    const inRound = this.phase !== GamePhase.LOBBY && this.phase !== GamePhase.GAME_OVER;
+    const roundInfo = inRound && this.currentBlackCard ? this.buildRoundStartPayload() : null;
+
+    return {
+      version: 2,
+      serverTime: now,
+      roomCode: this.roomCode,
+      phase: this.phase,
+      phaseEndsAt: this.phaseEndsAt,
+      round: this.currentRound,
+      totalRounds: this.settings.maxRounds,
+      hostPlayerId: Array.from(this.players.values()).find((p) => p.isHost)?.id ?? null,
+      judgePlayerId: inRound ? this.currentJudgeId : null,
+      settings: { ...this.publicSettings(), hasPassword: Boolean(this.settings.password) },
+      players: this.getPublicPlayerList(),
+      blackCard: roundInfo?.blackCard ?? null,
+      activePlotTwist: roundInfo?.activePlotTwist ?? null,
+      activeEventCard: roundInfo?.activeEventCard ?? null,
+      judgeCharacterCard: roundInfo?.judgeCharacterCard ?? null,
+      powerupsDisabledRoundsLeft: this.empRoundsRemaining,
+      submittedPlayerIds: inRound ? Array.from(this.submissions.keys()) : [],
+      revealedSubmissions,
+      defenseFinalistIds: this.defenseFinalistIds,
+      vetoWindow:
+        this.phase === GamePhase.VERDICT_AND_VETO && this.vetoWindow
+          ? { ...this.vetoWindow, votesCast: this.vetoVotes.size }
+          : null,
+      lastRoundResult: this.phase === GamePhase.ROUND_RESULTS ? this.lastRoundResult : null,
+      finalScores: this.phase === GamePhase.GAME_OVER ? this.finalScores : null,
+      you: {
+        playerId: me.id,
+        isHost: me.isHost,
+        isJudge: inRound && me.id === this.currentJudgeId,
+        isSpectating: me.status === PlayerStatus.SPECTATING || me.isEliminated,
+        hasSubmitted: this.submissions.has(me.id),
+        hand: this.buildHandUpdate(me),
+      },
     };
   }
 

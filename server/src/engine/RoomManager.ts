@@ -7,8 +7,9 @@
 
 import { GameRoom } from './GameRoom';
 import type { InternalPlayer } from './GameRoom';
-import { RoomVisibility } from '@ras/shared';
-import type { RoomSettings, RoomInfo } from '@ras/shared';
+import { RoomVisibility, GamePhase, PlayerStatus, GAME_DEFAULTS } from '@ras/shared';
+import type { RoomSettings, RoomInfo, PublicRoomSummary } from '@ras/shared';
+import type { GameEvent } from './GameRoom';
 
 export class RoomManager {
   /** All active rooms, keyed by room code. */
@@ -100,6 +101,60 @@ export class RoomManager {
   /** Returns the number of active rooms. */
   get activeRoomCount(): number {
     return this.rooms.size;
+  }
+
+  /** The public room list (GET /api/rooms): PUBLIC rooms only, no secrets. */
+  getPublicRoomSummaries(): PublicRoomSummary[] {
+    const list: PublicRoomSummary[] = [];
+    for (const room of this.rooms.values()) {
+      if (room.settings.visibility !== RoomVisibility.PUBLIC) continue;
+      const players = Array.from(room.players.values());
+      list.push({
+        roomCode: room.roomCode,
+        hostName: players.find((p) => p.isHost)?.name ?? '',
+        playerCount: players.length,
+        maxPlayers: room.settings.maxPlayers,
+        phase: room.phase,
+        activeMods: [...room.settings.activeMods],
+        hasPassword: Boolean(room.settings.password),
+        isJoinable: room.phase === GamePhase.LOBBY && players.length < room.settings.maxPlayers,
+      });
+    }
+    return list;
+  }
+
+  /**
+   * Housekeeping, run periodically by the socket layer:
+   *  • removes players whose reconnect window has expired,
+   *  • closes rooms nobody has been connected to for EMPTY_ROOM_GRACE_SECONDS,
+   *  • closes finished rooms GAME_OVER_ROOM_TTL_MINUTES after the game ended.
+   * Returns what happened so the caller can notify the remaining players.
+   */
+  sweep(now: number = Date.now()): Array<{ room: GameRoom; events: GameEvent[]; closed: boolean }> {
+    const out: Array<{ room: GameRoom; events: GameEvent[]; closed: boolean }> = [];
+    for (const room of Array.from(this.rooms.values())) {
+      const events = room.purgeDisconnected(now);
+
+      const connected = Array.from(room.players.values()).some(
+        (p) => p.status !== PlayerStatus.DISCONNECTED,
+      );
+      if (connected) room.emptySince = null;
+      else room.emptySince ??= now;
+
+      const abandoned =
+        room.players.size === 0 ||
+        (room.emptySince !== null &&
+          now - room.emptySince >= GAME_DEFAULTS.EMPTY_ROOM_GRACE_SECONDS * 1000);
+      const expired =
+        room.phase === GamePhase.GAME_OVER &&
+        room.gameOverAt !== null &&
+        now - room.gameOverAt >= GAME_DEFAULTS.GAME_OVER_ROOM_TTL_MINUTES * 60_000;
+
+      const closed = abandoned || expired;
+      if (closed) this.deleteRoom(room.roomCode);
+      if (closed || events.length > 0) out.push({ room, events, closed });
+    }
+    return out;
   }
 
   /** Returns public info for all rooms (for lobby listing). */

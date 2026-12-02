@@ -12,7 +12,7 @@ A free, web-based revival of Cards Against Humanity with opt-in chaos: power-ups
 | :--- | :--- |
 | `shared/` | Types, constants and Zod validation schemas used by both server and client |
 | `server/` | Authoritative game server: Express + Socket.io, Prisma (SQLite locally) |
-| `client/` | Next.js frontend |
+| `client/` | Next.js 16 frontend |
 
 ## First-time setup
 

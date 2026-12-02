@@ -30,12 +30,19 @@
 - **Challenge cards** are parked until there are ideas for them.
 - **Double Down = a second answer.** Both answers are judged as separate anonymous entries. A win with either is +1, neither winning costs 1 point, and you need at least 1 point to use it. Nuclear Option refunds it, and the reveal no longer flags Double Down entries.
 
+**Protocol v2 (done, see `docs/WEBSOCKET_PROTOCOL.md` §7 and `server/test/protocol_v2.test.ts`, 24 tests):**
+- **Per-player `STATE_SYNC` snapshots** after every state change, carrying `phaseEndsAt` deadlines and `serverTime`. They never include other hands, the password, the Villain persona, or who submitted what. `REQUEST_SYNC` fetches a fresh one.
+- **`ROUND_RESULTS` pause** (6 s) between the verdict and the next round, and after the last round before `GAME_OVER`. Submitted cards stay on show until the next round starts.
+- **Lobby actions:** `LEAVE_ROOM`, `KICK_PLAYER` (host), `UPDATE_SETTINGS` (host, lobby only; changing decks reloads the cards), `PLAY_AGAIN` (host, after the game). A player who leaves mid-game keeps their score, but their seat can't be reclaimed.
+- **Public room list:** `GET /api/rooms` (public rooms only, no secrets).
+- **Cleanup sweep** every 30 s. A disconnected seat lasts 60 s in the lobby and 15 min mid-game. A room with nobody connected closes after 2 min (so a host can refresh), and a finished room after 10 min. A new host is always a connected player.
+- **Client is on Next.js 16.4** (Turbopack builds clean). That cleared the postcss advisory.
+
 **Still open** (needs design work or belongs to the next phase):
-- Protocol v2: `STATE_SYNC` snapshots with `phaseEndsAt`, a results pause between rounds, interception/phase events, TV mode, leave/kick/lobby settings/public room list.
+- **TV / host-screen mode** (`isHostScreen`) is still ignored. Planned after personal-device mode.
+- **Remaining `npm audit` items:** Prisma 6's CLI config tooling (cleared by the Prisma 7 upgrade with the Postgres move) and `ws` inside socket.io-client (only affects Node clients such as our tests, not browsers).
 - Accounts and auth (which gates modded rooms and deck writes). Switch dev to Postgres.
-- Purging disconnected players (15-min TTL) and cleaning up `GAME_OVER` rooms.
-- Game-design calls: NOPE! reaction window, Rhyme Time, the Steal challenge window, Hand Shackle duration, Cone of Shame timing, the Reverse Card info leak, Traitor rules, Double Down semantics, Final Boss.
-- `npm audit`: 9 pre-existing advisories in Prisma 6 tooling, Next 15's postcss and socket.io-client's `ws`. Fixed by the planned Next 16 / Prisma 7 upgrades.
+- Game-design calls: NOPE! reaction window, Rhyme Time, the Steal challenge window, Hand Shackle duration, Cone of Shame timing, the Reverse Card info leak, Traitor rules, Final Boss, and whether Last Man Standing must strike every round.
 - Biome/ESLint and moving tests to Vitest are deferred to keep this change focused.
 
 ---

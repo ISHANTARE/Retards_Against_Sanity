@@ -124,6 +124,10 @@ export const ResolveWhiteChoiceSchema = z.object({
   keepCardIds: z.array(id).max(GAME_DEFAULTS.SIDE_DECK_DRAW_COUNT),
 });
 
+export const KickPlayerSchema = z.object({ playerId: id });
+
+export const UpdateSettingsSchema = z.object({ settings: RoomSettingsInputSchema });
+
 /** For events that carry no payload. Anything sent is ignored. */
 export const NoPayloadSchema = z.unknown();
 

@@ -41,6 +41,19 @@ export interface RoomSettings {
   password?: string;
 }
 
+/** One entry of the public room list (GET /api/rooms). No secrets. */
+export interface PublicRoomSummary {
+  roomCode: string;
+  hostName: string;
+  playerCount: number;
+  maxPlayers: number;
+  phase: GamePhase;
+  activeMods: GameMod[];
+  hasPassword: boolean;
+  /** True if a new player can join right now (lobby, not full). */
+  isJoinable: boolean;
+}
+
 /**
  * Full room state snapshot.
  * Sent to players on join and used internally by the server's room manager.

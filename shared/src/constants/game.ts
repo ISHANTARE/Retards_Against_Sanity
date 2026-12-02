@@ -56,6 +56,8 @@ export const GAME_DEFAULTS = {
   JUDGE_AFK_GRACE: 30,
   /** Seconds the interception (power-up / wager) window stays open. */
   INTERCEPTION_WINDOW: 5,
+  /** Seconds the round results stay on screen before the next round. */
+  RESULTS_PAUSE_SECONDS: 6,
 
   // ── Economy ────────────────────────────────────────────────────────────────
 
@@ -89,8 +91,16 @@ export const GAME_DEFAULTS = {
 
   // ── Networking ─────────────────────────────────────────────────────────────
 
-  /** Minutes a reconnect token stays valid after disconnect. */
+  /** Minutes a disconnected player keeps their seat mid-game (reconnect window). */
   RECONNECT_TOKEN_TTL_MINUTES: 15,
+  /** Seconds a disconnected player keeps their seat in the lobby. */
+  LOBBY_DISCONNECT_GRACE_SECONDS: 60,
+  /** Seconds a room with nobody connected stays open (e.g. a host refreshing the page). */
+  EMPTY_ROOM_GRACE_SECONDS: 120,
+  /** Minutes a finished (GAME_OVER) room stays open for a "play again". */
+  GAME_OVER_ROOM_TTL_MINUTES: 10,
+  /** How often the server sweeps rooms for expired players and abandoned rooms. */
+  ROOM_SWEEP_INTERVAL_SECONDS: 30,
   /** Room code length (e.g. "MEME" = 4 characters). */
   ROOM_CODE_LENGTH: 4,
   /** Maximum characters in one chat message (longer messages are truncated). */

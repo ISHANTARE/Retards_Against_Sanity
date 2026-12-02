@@ -275,6 +275,7 @@ async function runTestSuite() {
     room.advanceToDeliberation();
     room.judgePickWinner(room.submissions.get(pA.id)!.submissionId);
     assert.strictEqual(pA.score, 2);
+    room.advanceFromResults(); // Protocol v2: leave the results pause
 
     // Round 2: Ensure pA is non-judge or test whichever has 0 charges
     if (pA.id === room.currentJudgeId) {
@@ -284,6 +285,7 @@ async function runTestSuite() {
       for (const nj of r2NonJudges) room.submitCards(nj.id, [nj.hand[0].id], false);
       room.advanceToDeliberation();
       room.judgePickWinner(Array.from(room.submissions.values())[0].submissionId);
+      room.advanceFromResults(); // Protocol v2: leave the results pause
     }
 
     // Now pA has 0 charges and no DOUBLE_DOWN card -> trying Double Down must be rejected
@@ -639,6 +641,7 @@ async function runTestSuite() {
       room.advanceToDeliberation();
       const firstSub = Array.from(room.submissions.values())[0];
       room.judgePickWinner(firstSub.submissionId);
+      room.advanceFromResults(); // Protocol v2: leave the results pause
     }
 
     assert.strictEqual(room.hasMod(GameMod.SPEEDRUN), true);
@@ -677,6 +680,7 @@ async function runTestSuite() {
     room.advanceToDeliberation();
     const firstSub = Array.from(room.submissions.values())[0];
     room.judgePickWinner(firstSub.submissionId);
+    room.advanceFromResults(); // Protocol v2: leave the results pause
     assert.strictEqual(room.currentRound, 2);
     assert.strictEqual(nonJudges[2].status, PlayerStatus.CONNECTED);
 
@@ -763,6 +767,7 @@ async function runTestSuite() {
       if (room.phase === GamePhase.VERDICT_AND_VETO) {
         room.resolveVerdict();
       }
+      room.advanceFromResults(); // Protocol v2: leave the results pause
 
       for (const p of [p1, p2, p3, p4]) {
         assert.ok(p.score >= 0);

@@ -34,6 +34,9 @@ export enum GamePhase {
   /** Phase 7: Points credited, wagers settled, hands replenished. */
   SCORE_AND_DECAY = 'SCORE_AND_DECAY',
 
+  /** Short pause after scoring so everyone sees the winning card (Protocol v2). */
+  ROUND_RESULTS = 'ROUND_RESULTS',
+
   /** Match is over; final scoreboard displayed. */
   GAME_OVER = 'GAME_OVER',
 }

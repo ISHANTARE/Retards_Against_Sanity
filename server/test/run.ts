@@ -13,7 +13,7 @@ import { execSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 
 const SERVER_DIR = path.resolve(__dirname, '..');
-const SUITES = ['edge_cases.test.ts', 'game_engine.test.ts', 'hardening.test.ts', 'house_rules.test.ts'];
+const SUITES = ['edge_cases.test.ts', 'game_engine.test.ts', 'hardening.test.ts', 'house_rules.test.ts', 'protocol_v2.test.ts'];
 
 const env = {
   ...process.env,

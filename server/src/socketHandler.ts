@@ -35,7 +35,10 @@ import {
   SendChatSchema,
   PlaceWagerSchema,
   ResolveWhiteChoiceSchema,
+  KickPlayerSchema,
+  UpdateSettingsSchema,
   NoPayloadSchema,
+  PlayerStatus,
 } from '@ras/shared';
 import { roomManager } from './engine';
 import type { GameEvent, GameRoom } from './engine';
@@ -101,12 +104,18 @@ function clearRoomTimer(roomCode: string): void {
     clearTimeout(timer);
     roomTimers.delete(roomCode);
   }
+  const room = roomManager.getRoom(roomCode);
+  if (room) room.phaseEndsAt = null;
 }
 
 function setRoomTimer(room: GameRoom, seconds: number, callback: () => void): void {
   clearRoomTimer(room.roomCode);
+  const delayMs = seconds * 1000 * timerScale;
+  // Clients count down to this (STATE_SYNC.phaseEndsAt).
+  room.phaseEndsAt = Date.now() + delayMs;
   const timer = setTimeout(() => {
     roomTimers.delete(room.roomCode);
+    room.phaseEndsAt = null;
     // The room may have been deleted (or its code reused) since the timer was set.
     if (roomManager.getRoom(room.roomCode) !== room) return;
     try {
@@ -114,7 +123,7 @@ function setRoomTimer(room: GameRoom, seconds: number, callback: () => void): vo
     } catch (err) {
       console.error(`[timer] room ${room.roomCode}:`, err);
     }
-  }, seconds * 1000 * timerScale);
+  }, delayMs);
   roomTimers.set(room.roomCode, timer);
 }
 
@@ -127,6 +136,43 @@ function act(io: TypedServer, room: GameRoom, action: () => GameEvent[]): void {
   const events = action();
   dispatchEvents(io, events, room.roomCode);
   syncTimers(io, room, before);
+  syncRoom(io, room);
+}
+
+/**
+ * Protocol v2: sends every connected player their own STATE_SYNC snapshot.
+ * Delta events are only animation cues; this is the source of truth.
+ */
+function syncRoom(io: TypedServer, room: GameRoom): void {
+  if (roomManager.getRoom(room.roomCode) !== room) return;
+  const now = Date.now();
+  for (const p of room.players.values()) {
+    if (p.status === PlayerStatus.DISCONNECTED) continue;
+    io.to(p.socketId).emit('STATE_SYNC', room.buildSnapshot(p.id, now));
+  }
+}
+
+/** Periodic housekeeping: expire seats, close abandoned/finished rooms. */
+function sweepRooms(io: TypedServer, now: number): void {
+  for (const { room, events, closed } of roomManager.sweep(now)) {
+    if (closed) {
+      clearRoomTimer(room.roomCode);
+      io.in(room.roomCode).socketsLeave(room.roomCode);
+      continue;
+    }
+    // Removing players can change the phase (e.g. too few players left).
+    const before = { phase: room.phase, round: room.currentRound };
+    dispatchEvents(io, events, room.roomCode);
+    syncTimers(io, room, before);
+    syncRoom(io, room);
+  }
+}
+
+let activeIo: TypedServer | null = null;
+
+/** Test-only: run the room sweep as if the clock read `now`. */
+export function __sweepNowForTests(now: number): void {
+  if (activeIo) sweepRooms(activeIo, now);
 }
 
 /** Starts the timer for the room's current phase if the phase (or round) changed. */
@@ -154,6 +200,12 @@ function syncTimers(
       break;
     case GamePhase.VERDICT_AND_VETO:
       startVetoTimer(io, room);
+      break;
+    case GamePhase.ROUND_RESULTS:
+      setRoomTimer(room, GAME_DEFAULTS.RESULTS_PAUSE_SECONDS, () => {
+        if (room.phase !== GamePhase.ROUND_RESULTS) return;
+        act(io, room, () => room.advanceFromResults());
+      });
       break;
     default:
       clearRoomTimer(room.roomCode);
@@ -258,6 +310,13 @@ async function loadDeckCards(deckIds: string[]) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 export function registerSocketHandlers(io: TypedServer): void {
+  activeIo = io;
+  const sweeper = setInterval(
+    () => sweepRooms(io, Date.now()),
+    GAME_DEFAULTS.ROOM_SWEEP_INTERVAL_SECONDS * 1000,
+  );
+  sweeper.unref(); // never keeps the process alive on its own
+
   io.on('connection', (socket: TypedSocket) => {
     let creatingRoom = false;
     let lastChatAt = 0;
@@ -292,6 +351,14 @@ export function registerSocketHandlers(io: TypedServer): void {
       const player = ctx.room.players.get(ctx.playerId);
       if (!player) return undefined;
       return { room: ctx.room, player };
+    }
+
+    /** Closes a room right away once nobody is left in it at all. */
+    function closeRoomIfEmpty(room: GameRoom) {
+      if (room.players.size === 0) {
+        clearRoomTimer(room.roomCode);
+        roomManager.deleteRoom(room.roomCode);
+      }
     }
 
     /** Like context(), but also requires the socket to be the current judge. */
@@ -336,6 +403,7 @@ export function registerSocketHandlers(io: TypedServer): void {
           settings: room.publicSettings(),
         });
         dispatchEvents(io, events, room.roomCode);
+        syncRoom(io, room);
       } finally {
         creatingRoom = false;
       }
@@ -371,7 +439,9 @@ export function registerSocketHandlers(io: TypedServer): void {
           }
           socket.join(room.roomCode);
           roomManager.registerSocket(socket.id, room.roomCode, player.id);
+          room.emptySince = null;
           dispatchEvents(io, events, room.roomCode);
+          syncRoom(io, room);
           return;
         }
       }
@@ -396,7 +466,93 @@ export function registerSocketHandlers(io: TypedServer): void {
       const { player, events } = room.addPlayer(socket.id, payload.playerName, payload.avatarId);
       socket.join(room.roomCode);
       roomManager.registerSocket(socket.id, room.roomCode, player.id);
+      room.emptySince = null;
       dispatchEvents(io, events, room.roomCode);
+      syncRoom(io, room);
+    });
+
+    // ── LEAVE_ROOM ─────────────────────────────────────────────────────
+    on('LEAVE_ROOM', NoPayloadSchema, () => {
+      const ctx = context();
+      if (!ctx) return;
+      const { room, player } = ctx;
+      roomManager.unregisterSocket(socket.id);
+      act(io, room, () => room.leavePlayer(player.id, 'left'));
+      socket.leave(room.roomCode);
+      closeRoomIfEmpty(room);
+    });
+
+    // ── KICK_PLAYER (host) ─────────────────────────────────────────────
+    on('KICK_PLAYER', KickPlayerSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      const { room, player } = ctx;
+      if (!player.isHost) {
+        sendError('NOT_HOST', 'Only the host can kick players.');
+        return;
+      }
+      const target = room.players.get(payload.playerId);
+      if (!target || target.id === player.id) {
+        sendError('INVALID_TARGET', 'That player can’t be kicked.');
+        return;
+      }
+      const targetSocketId = target.socketId;
+      roomManager.unregisterSocket(targetSocketId);
+      io.to(targetSocketId).emit('ERROR', { code: 'KICKED', message: 'The host removed you from the room.' });
+      io.in(targetSocketId).socketsLeave(room.roomCode);
+      act(io, room, () => room.leavePlayer(target.id, 'kicked'));
+    });
+
+    // ── UPDATE_SETTINGS (host, lobby) ──────────────────────────────────
+    on('UPDATE_SETTINGS', UpdateSettingsSchema, async (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      const { room, player } = ctx;
+      if (!player.isHost) {
+        sendError('NOT_HOST', 'Only the host can change settings.');
+        return;
+      }
+      const previousDecks = [...room.settings.selectedDeckIds];
+      const result = room.updateSettings(payload.settings);
+      if (!result.ok) {
+        sendError('SETTINGS_REJECTED', result.error ?? 'Those settings can’t be applied.');
+        return;
+      }
+      if (result.decksChanged) {
+        const deckIds =
+          room.settings.selectedDeckIds.length > 0 ? room.settings.selectedDeckIds : ['deck_us'];
+        const { black, white } = await loadDeckCards(deckIds);
+        if (black.length === 0 || white.length === 0) {
+          room.updateSettings({ selectedDeckIds: previousDecks });
+          sendError('INSUFFICIENT_CARDS', 'Selected decks must contain both Black and White cards.');
+        } else if (room.phase === GamePhase.LOBBY) {
+          room.loadCards(black, white);
+        }
+      }
+      syncRoom(io, room);
+    });
+
+    // ── PLAY_AGAIN (host, after GAME_OVER) ─────────────────────────────
+    on('PLAY_AGAIN', NoPayloadSchema, () => {
+      const ctx = context();
+      if (!ctx) return;
+      const { room, player } = ctx;
+      if (!player.isHost) {
+        sendError('NOT_HOST', 'Only the host can start a new game.');
+        return;
+      }
+      if (room.phase !== GamePhase.GAME_OVER) {
+        sendError('NOT_GAME_OVER', 'The current game hasn’t finished yet.');
+        return;
+      }
+      act(io, room, () => room.resetForNewGame());
+    });
+
+    // ── REQUEST_SYNC ───────────────────────────────────────────────────
+    on('REQUEST_SYNC', NoPayloadSchema, () => {
+      const ctx = context();
+      if (!ctx) return;
+      socket.emit('STATE_SYNC', ctx.room.buildSnapshot(ctx.player.id));
     });
 
     // ── START_GAME ─────────────────────────────────────────────────────
@@ -576,10 +732,12 @@ export function registerSocketHandlers(io: TypedServer): void {
         console.error('[disconnect] handler error:', err);
       }
 
-      if (room.getActivePlayers().length === 0) {
-        clearRoomTimer(room.roomCode);
-        roomManager.deleteRoom(room.roomCode);
-      }
+      // Keep the room for a while so a host who refreshes the page can come
+      // back. The sweeper closes it if nobody reconnects (EMPTY_ROOM_GRACE).
+      const anyoneConnected = Array.from(room.players.values()).some(
+        (p) => p.status !== PlayerStatus.DISCONNECTED,
+      );
+      if (!anyoneConnected) room.emptySince ??= Date.now();
     });
   });
 }

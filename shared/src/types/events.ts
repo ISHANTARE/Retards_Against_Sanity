@@ -314,6 +314,64 @@ export interface ErrorPayload {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+//  PROTOCOL v2: STATE SNAPSHOT & LOBBY ACTIONS  (docs/WEBSOCKET_PROTOCOL.md §7)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Private: everything this player may see, sent after every state change.
+ * Clients render from the latest snapshot; delta events are only cues.
+ */
+export interface GameStateSnapshot {
+  version: 2;
+  /** Server clock (ms epoch), so clients can correct for clock skew. */
+  serverTime: number;
+  roomCode: string;
+  phase: GamePhase;
+  /** When the current phase's timer fires (ms epoch), or null if untimed. */
+  phaseEndsAt: number | null;
+  round: number;
+  totalRounds: number;
+  hostPlayerId: string | null;
+  judgePlayerId: string | null;
+  settings: RoomSettings & { hasPassword: boolean };
+  players: Player[];
+  blackCard: BlackCard | null;
+  activePlotTwist: PlotTwistType | null;
+  activeEventCard: EventCard | null;
+  /** Always null in Villain Mode (the judge sees it in `you.hand`). */
+  judgeCharacterCard: CharacterCard | null;
+  powerupsDisabledRoundsLeft: number;
+  /** Who has submitted this round (never what). */
+  submittedPlayerIds: string[];
+  /** From DELIBERATION on: anonymous answers in reveal order. */
+  revealedSubmissions: Array<{ submissionId: string; whiteCards: WhiteCard[] }> | null;
+  defenseFinalistIds: [string, string] | null;
+  vetoWindow: { initialWinnerId: string; requiredVotes: number; votesCast: number } | null;
+  /** During ROUND_RESULTS: who won and with what. */
+  lastRoundResult: RoundEndPayload | null;
+  /** During GAME_OVER: the final scoreboard. */
+  finalScores: GameOverPayload | null;
+  you: {
+    playerId: string;
+    isHost: boolean;
+    isJudge: boolean;
+    isSpectating: boolean;
+    hasSubmitted: boolean;
+    hand: HandUpdatePayload;
+  };
+}
+
+/** Host: kick a player. */
+export interface KickPlayerPayload {
+  playerId: string;
+}
+
+/** Host, lobby only: change room settings. */
+export interface UpdateSettingsPayload {
+  settings: Partial<RoomSettings>;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 //  TYPED SOCKET.IO EVENT MAPS
 //
 //  These interfaces are used as type parameters for Socket.io's Server and
@@ -337,6 +395,11 @@ export interface ClientToServerEvents {
   CHAT_MESSAGE: (payload: SendChatPayload) => void;
   PLACE_WAGER: (payload: PlaceWagerPayload) => void;
   RESOLVE_WHITE_CHOICE: (payload: ResolveWhiteChoicePayload) => void;
+  LEAVE_ROOM: () => void;
+  KICK_PLAYER: (payload: KickPlayerPayload) => void;
+  UPDATE_SETTINGS: (payload: UpdateSettingsPayload) => void;
+  PLAY_AGAIN: () => void;
+  REQUEST_SYNC: () => void;
 }
 
 /** Events emitted by the server, received by the client. */
@@ -358,6 +421,7 @@ export interface ServerToClientEvents {
   PLAYER_RECONNECTED: (payload: PlayerReconnectedPayload) => void;
   XRAY_REVEAL: (payload: XRayRevealPayload) => void;
   WHITE_CARD_CHOICE: (payload: WhiteCardChoicePayload) => void;
+  STATE_SYNC: (payload: GameStateSnapshot) => void;
   ERROR: (payload: ErrorPayload) => void;
   CHAT_MESSAGE: (payload: ChatMessagePayload) => void;
 }

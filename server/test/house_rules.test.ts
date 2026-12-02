@@ -64,6 +64,7 @@ function playRound(room: GameRoom) {
   for (const p of nonJudges(room)) room.submitCards(p.id, [p.hand[0].id]);
   const ev = room.advanceToDeliberation();
   room.judgePickWinner((ev[0].payload as any).submissions[0].submissionId);
+  room.advanceFromResults(); // Protocol v2: leave the results pause
 }
 
 const handUpdateFor = (events: GameEvent[], playerId: string) =>

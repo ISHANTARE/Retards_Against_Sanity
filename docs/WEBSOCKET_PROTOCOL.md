@@ -262,3 +262,64 @@ Unchanged: `POWERUP_LIMIT_EXCEEDED`, answered with `DISCARD_POWERUP` (burn a slo
 - Error codes: `INVALID_PAYLOAD`, `ALREADY_IN_ROOM`, `SESSION_REPLACED`, `JUDGE_NOT_AFK`, `INVALID_CHOICE`.
 - Villain Mode: `ROUND_START.judgeCharacterCard` is `null`; the persona is only in the judge's `HAND_UPDATE.assignedCharacterCard`.
 - Double Down: `SUBMIT_CARD` takes `doubleDownWhiteCardIds` for the second answer. `CARDS_REVEALED` entries no longer carry `isDoubleDown` (it would link a player's two answers); a doubling player simply has two entries.
+
+---
+
+## 7. Protocol v2: State Sync, Results Pause & Lobby (Dec 2026)
+
+### 7.1 Design
+The server stays authoritative and the client stays dumb. **After every state change, every connected player receives a `STATE_SYNC`**: a complete snapshot of the room as *that player* is allowed to see it. Clients render from the latest snapshot and never assemble state from deltas.
+
+The older delta events (`ROUND_START`, `CARDS_REVEALED`, `ROUND_END`, `POWERUP_TRIGGERED`, …) are still sent, but **only as animation and sound cues**. A client that misses one (a reconnect, a sleeping tab) loses nothing, because the next snapshot has the truth.
+
+### 7.2 `SERVER -> INDIVIDUAL_PLAYER: STATE_SYNC`
+```typescript
+{
+  "version": 2,
+  "serverTime": 1764650000000,          // server clock (ms), for correcting local clock skew
+  "roomCode": "MEME",
+  "phase": "SUBMISSION",                // includes the new ROUND_RESULTS phase
+  "phaseEndsAt": 1764650045000,         // when the current phase's timer fires (ms), or null
+  "round": 3, "totalRounds": 10,
+  "hostPlayerId": "p_…", "judgePlayerId": "p_…",
+  "settings": { …RoomSettings without password…, "hasPassword": false },
+  "players": [ …public Player objects… ],
+  "blackCard": { … } | null,
+  "activePlotTwist": null, "activeEventCard": null,
+  "judgeCharacterCard": null,           // always null in Villain Mode (secret)
+  "powerupsDisabledRoundsLeft": 0,
+  "submittedPlayerIds": ["p_…"],        // who has submitted (never what)
+  "revealedSubmissions": [ { "submissionId": "sub_…", "whiteCards": [ … ] } ] | null,
+                                        // from DELIBERATION on, in reveal order, anonymous
+  "defenseFinalistIds": ["sub_…", "sub_…"] | null,
+  "vetoWindow": { "initialWinnerId": "p_…", "requiredVotes": 2, "votesCast": 1 } | null,
+  "lastRoundResult": { …RoundEndPayload… } | null,  // during ROUND_RESULTS
+  "finalScores": { …GameOverPayload… } | null,      // during GAME_OVER
+  "you": {
+    "playerId": "p_…", "isHost": true, "isJudge": false,
+    "isSpectating": false, "hasSubmitted": false,
+    "hand": { …HandUpdatePayload… }     // your private cards and choices
+  }
+}
+```
+`CLIENT -> SERVER: REQUEST_SYNC` (no payload) asks for a fresh snapshot.
+
+### 7.3 Results pause
+After a verdict the room enters **`ROUND_RESULTS`** for 6 seconds (`phaseEndsAt` shows when it ends), so the winning card gets its moment. `ROUND_END` is the cue. Then the next round starts, or after the last round, `GAME_OVER`.
+
+### 7.4 Lobby & room actions (client → server)
+| Event | Payload | Who / when | Effect |
+| :--- | :--- | :--- | :--- |
+| `LEAVE_ROOM` | — | anyone | In the lobby you're removed. Mid-game your seat is closed (score stays on the board, your reconnect token stops working). |
+| `KICK_PLAYER` | `{ playerId }` | host | Same as leave, for the target. The target gets `ERROR { code: "KICKED" }`. |
+| `UPDATE_SETTINGS` | `{ settings: Partial<RoomSettings> }` | host, lobby only | Validated like `CREATE_ROOM`. Changing `selectedDeckIds` reloads the cards. |
+| `PLAY_AGAIN` | — | host, after `GAME_OVER` | Back to the lobby with the same connected players. Scores, hands and cards reset. |
+| `REQUEST_SYNC` | — | anyone | Sends you a fresh `STATE_SYNC`. |
+
+### 7.5 Public room list (REST)
+`GET /api/rooms` → `{ "rooms": [{ "roomCode", "hostName", "playerCount", "maxPlayers", "phase", "activeMods", "hasPassword", "isJoinable" }] }`. Only `PUBLIC` rooms are listed.
+
+### 7.6 Room lifecycle & cleanup
+- A **disconnected player keeps their seat** for 60 seconds in the lobby and 15 minutes mid-game (`RECONNECT_TOKEN_TTL_MINUTES`). After that they're removed. If they were host, a connected player takes over.
+- **A room nobody is connected to** is closed after 2 minutes, so a host who refreshes the page doesn't lose the room.
+- **A finished room (`GAME_OVER`)** is closed 10 minutes after the game ends unless the host starts a new game.

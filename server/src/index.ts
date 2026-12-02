@@ -13,6 +13,7 @@ import { createServer } from 'http';
 import { Server } from 'socket.io';
 import cors from 'cors';
 import { decksRouter } from './routes/decks';
+import { roomsRouter } from './routes/rooms';
 import { registerSocketHandlers } from './socketHandler';
 import { roomManager } from './engine';
 import type { ClientToServerEvents, ServerToClientEvents } from '@ras/shared';
@@ -65,6 +66,7 @@ app.get('/health', (_req, res) => {
 // ─── REST API Routes ─────────────────────────────────────────────────────────
 
 app.use('/api/decks', decksRouter);
+app.use('/api/rooms', roomsRouter);
 
 // ─── Catch-All 404 ───────────────────────────────────────────────────────────
 
