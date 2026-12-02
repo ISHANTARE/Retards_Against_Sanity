@@ -5,6 +5,7 @@ A free, web-based revival of Cards Against Humanity with opt-in chaos: power-ups
 - Game design: [docs/GAME_DESIGN_DOCUMENT.md](docs/GAME_DESIGN_DOCUMENT.md)
 - Real-time protocol: [docs/WEBSOCKET_PROTOCOL.md](docs/WEBSOCKET_PROTOCOL.md)
 - What's left to build, in order: [docs/ROADMAP.md](docs/ROADMAP.md)
+- Putting it online (Render + Vercel, free): [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
 - Review history, house rules and known issues: [docs/REVIEW_NOTES.md](docs/REVIEW_NOTES.md)
 
 ## Layout

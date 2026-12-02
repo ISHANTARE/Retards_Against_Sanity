@@ -16,17 +16,26 @@ import { decksRouter } from './routes/decks';
 import { roomsRouter } from './routes/rooms';
 import { registerSocketHandlers } from './socketHandler';
 import { roomManager } from './engine';
+import { prisma } from './db';
+import { ensureOfficialDecks } from './seedOfficialDecks';
 import type { ClientToServerEvents, ServerToClientEvents } from '@ras/shared';
 
 // ─── Configuration ───────────────────────────────────────────────────────────
 
 const PORT = parseInt(process.env.PORT || '3001', 10);
-const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:3000';
+/**
+ * Which sites may talk to this server. Comma-separated, e.g.
+ * "https://ras.vercel.app,https://ras-git-main-you.vercel.app".
+ */
+const CLIENT_ORIGINS = (process.env.CLIENT_URL || 'http://localhost:3000')
+  .split(',')
+  .map((o) => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
 
 // ─── Express + HTTP ──────────────────────────────────────────────────────────
 
 const app = express();
-app.use(cors({ origin: CLIENT_URL }));
+app.use(cors({ origin: CLIENT_ORIGINS }));
 app.use(express.json({ limit: '512kb' }));
 
 const httpServer = createServer(app);
@@ -35,7 +44,7 @@ const httpServer = createServer(app);
 
 const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
   cors: {
-    origin: CLIENT_URL,
+    origin: CLIENT_ORIGINS,
     methods: ['GET', 'POST'],
   },
   // Heartbeat config — tuned for free-tier hosting stability
@@ -80,13 +89,46 @@ app.use((_req, res) => {
 
 registerSocketHandlers(io);
 
+// ─── Graceful shutdown ───────────────────────────────────────────────────────
+// Hosts (Render) send SIGTERM before a restart or deploy. Tell every player the
+// game is ending, so their screen explains it instead of freezing.
+
+let shuttingDown = false;
+function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[${signal}] shutting down: telling ${roomManager.activeRoomCount} room(s)`);
+  io.emit('ERROR', {
+    code: 'SERVER_RESTARTING',
+    message: 'The game server is restarting, so this game has ended. Start a new room in a minute.',
+  });
+  // Give the message a moment to go out, then close.
+  setTimeout(() => {
+    io.close();
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  }, 500);
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
 // ─── Start Server ────────────────────────────────────────────────────────────
 
-httpServer.listen(PORT, () => {
-  console.log('');
-  console.log('  🎮  Retards Against Sanity — Game Server');
-  console.log(`  🌐  Listening on http://localhost:${PORT}`);
-  console.log(`  🔗  Accepting clients from: ${CLIENT_URL}`);
-  console.log(`  💚  Health check: http://localhost:${PORT}/health`);
-  console.log('');
+async function start() {
+  // A fresh disk (e.g. Render's free tier after a restart) has no decks yet.
+  await ensureOfficialDecks(prisma);
+
+  httpServer.listen(PORT, () => {
+    console.log('');
+    console.log('  🎮  Retards Against Sanity — Game Server');
+    console.log(`  🌐  Listening on port ${PORT}`);
+    console.log(`  🔗  Accepting clients from: ${CLIENT_ORIGINS.join(', ')}`);
+    console.log(`  💚  Health check: /health`);
+    console.log('');
+  });
+}
+
+start().catch((err) => {
+  console.error('Server failed to start:', err);
+  process.exit(1);
 });

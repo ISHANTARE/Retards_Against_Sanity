@@ -18,6 +18,11 @@
 ## M1: Playtest build online
 *Goal: friends can play the vanilla game from a link, on their phones.*
 
+> **Status (2 Dec 2026): code ready, waiting on the owner's accounts.**
+> - Done: boot-time deck seeding (an empty disk seeds in about 250 ms), CORS for several origins, a graceful-shutdown message, a "room closed" screen, a longer cold-start wait, `render.yaml`, `client/vercel.json` and the step-by-step guide [DEPLOYMENT.md](DEPLOYMENT.md).
+> - Verified locally: Render's exact build and start commands on an empty database; deck writes return 503; disallowed origins are rejected; the restart message; a hard-restart recovery in the browser.
+> - Left: the owner signs in to Render and Vercel and follows DEPLOYMENT.md; then the phone checks below.
+
 | Task | Done when |
 | :--- | :--- |
 | Seed the official decks on server start, so it runs on an empty disk (Render's free disk is wiped on every restart) | A fresh server with no database file serves `deck_us` within one boot |

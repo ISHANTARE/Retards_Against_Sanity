@@ -26,7 +26,7 @@ export interface ServerHealthStatus {
  *   1. "checking" → initial ping attempt
  *   2. "waking"   → server didn't respond (cold start likely)
  *   3. "online"   → server responded 200 OK
- *   4. "offline"  → server failed after 10 attempts
+ *   4. "offline"  → server failed after 20 attempts (about 2.5 minutes)
  */
 export function useServerHealth(): ServerHealthStatus {
   const [health, setHealth] = useState<ServerHealthStatus>({ status: 'checking' });
@@ -66,7 +66,8 @@ export function useServerHealth(): ServerHealthStatus {
 
         attemptsRef.current += 1;
 
-        if (attemptsRef.current <= 10) {
+        // Render's free tier takes about a minute to wake, so keep trying ~2.5 min.
+        if (attemptsRef.current <= 20) {
           // Show "waking" after the first failed attempt
           setHealth({ status: 'waking' });
           // Exponential backoff: 1s, 2s, 4s, ... capped at 8s

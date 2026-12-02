@@ -5,13 +5,14 @@
   "description": "Authoritative WebSocket game server for Retards Against Sanity.",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
+    "build": "prisma generate && tsc",
     "start": "node dist/index.js",
     "seed": "prisma db seed",
     "test": "tsx test/run.ts",
     "test:engine": "tsx test/run.ts engine",
     "test:hardening": "tsx test/run.ts hardening",
-    "db:setup": "prisma db push && prisma db seed"
+    "db:setup": "prisma db push && prisma db seed",
+    "start:prod": "prisma db push --skip-generate && node dist/index.js"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -22,13 +23,13 @@
     "cors": "^2.8.5",
     "dotenv": "^16.4.0",
     "express": "^4.21.0",
+    "prisma": "6.19.3",
     "socket.io": "^4.8.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.25",
     "@types/node": "^22.0.0",
-    "prisma": "6.19.3",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0"
   }

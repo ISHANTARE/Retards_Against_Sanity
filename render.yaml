@@ -1,0 +1,26 @@
+# Render blueprint for the game server (free web service).
+# In Render: New → Blueprint → pick this repo. See docs/DEPLOYMENT.md.
+services:
+  - type: web
+    name: ras-game-server
+    runtime: node
+    plan: free
+    # Singapore is the closest Render region to India. Change it if your players are elsewhere.
+    region: singapore
+    # --include=dev: TypeScript is needed to build, even though NODE_ENV=production.
+    buildCommand: npm ci --include=dev && npm -w shared run build && npm -w server run build
+    # Creates the SQLite schema on the (empty, ephemeral) disk, then starts the
+    # server, which seeds the official decks itself before accepting players.
+    startCommand: npm -w server run start:prod
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        value: file:./prod.db
+      # Your Vercel site's address, e.g. https://retards-against-sanity.vercel.app
+      # (comma-separate several). Set this in the Render dashboard.
+      - key: CLIENT_URL
+        sync: false

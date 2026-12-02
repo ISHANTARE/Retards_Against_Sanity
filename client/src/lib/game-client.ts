@@ -23,7 +23,7 @@ import { clearSession, loadSession, saveName, saveSession } from './session';
 export type ConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting';
 
 /** Why we're no longer in a room, when the server decided it. */
-export type ExitReason = 'kicked' | 'replaced' | null;
+export type ExitReason = 'kicked' | 'replaced' | 'room-closed' | 'server-restarting' | null;
 
 interface GameStore {
   connection: ConnectionState;
@@ -86,13 +86,23 @@ function bindSocket() {
   });
 
   socket.on('ERROR', (err) => {
-    if (err.code === 'KICKED' || err.code === 'SESSION_REPLACED') {
+    const inRoom = useGame.getState().snapshot !== null;
+    const exit: ExitReason =
+      err.code === 'KICKED'
+        ? 'kicked'
+        : err.code === 'SESSION_REPLACED'
+          ? 'replaced'
+          : err.code === 'SERVER_RESTARTING'
+            ? 'server-restarting'
+            : // We were in a room and it's gone (server restarted, or it closed).
+              err.code === 'ROOM_NOT_FOUND' && inRoom
+              ? 'room-closed'
+              : null;
+    if (exit) {
       clearSession();
       wantedRoom = null;
-      useGame.setState({
-        snapshot: null,
-        exitReason: err.code === 'KICKED' ? 'kicked' : 'replaced',
-      });
+      useGame.setState({ snapshot: null, exitReason: exit, error: null, pending: false });
+      return;
     }
     useGame.setState({ error: { ...err, at: Date.now() }, pending: false });
   });
@@ -109,11 +119,14 @@ export function connect() {
   return socket;
 }
 
-/** If we hold a seat in the room we want, ask the server for it back. */
+/**
+ * If we hold a seat in the room we want, ask the server for it back. Runs on
+ * every (re)connect: a new connection is a stranger to the server, even if we
+ * still have an old snapshot on screen (e.g. the server restarted).
+ */
 function reclaimSeat() {
   const session = loadSession();
   if (!wantedRoom || session?.roomCode !== wantedRoom) return;
-  if (useGame.getState().snapshot?.roomCode === wantedRoom) return;
   getSocket().emit('JOIN_ROOM', {
     roomCode: wantedRoom,
     playerName: '',

@@ -14,6 +14,13 @@ import { ErrorBanner } from '@/components/ui';
 import { SERVER_URL, createRoom, normalizeCode, useGame } from '@/lib/game-client';
 import { loadName } from '@/lib/session';
 
+const EXIT_MESSAGES = {
+  kicked: 'The host removed you from that room.',
+  replaced: 'You opened this game somewhere else, so this tab left the room.',
+  'room-closed': 'That room has closed. The server may have restarted, or everyone left. Start a new room to keep playing.',
+  'server-restarting': 'The game server restarted, so your game ended. Give it a minute, then start a new room.',
+} as const;
+
 export default function HomePage() {
   const router = useRouter();
   const health = useServerHealth();
@@ -75,10 +82,8 @@ export default function HomePage() {
       )}
 
       {exitReason && (
-        <p className="mb-6 rounded-xl bg-table-deep p-4 font-semibold">
-          {exitReason === 'kicked'
-            ? 'The host removed you from that room.'
-            : 'You opened this game somewhere else, so this tab left the room.'}
+        <p className="mb-6 rounded-xl bg-table-deep p-4 font-semibold" role="status">
+          {EXIT_MESSAGES[exitReason]}
         </p>
       )}
 
