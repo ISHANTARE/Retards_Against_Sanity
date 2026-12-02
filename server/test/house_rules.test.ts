@@ -372,6 +372,7 @@ async function run() {
     const nuke = createPowerUpCard(PowerUpType.NUCLEAR_OPTION);
     nuker.powerUps.push(nuke);
     room.activatePowerUp(nuker.id, nuke.id);
+    room.resolvePendingReaction();
     assert.strictEqual(room.allSubmissions().length, 0);
     assert.strictEqual(whiteCardCount(room), total, 'white cards leaked');
     assert.strictEqual(dd.doubleDownCharges, 1, 'Double Down not refunded');

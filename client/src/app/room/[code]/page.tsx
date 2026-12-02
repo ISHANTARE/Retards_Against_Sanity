@@ -11,6 +11,9 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import type { GameStateSnapshot } from '@ras/shared';
 import { ConnectionNotice, ErrorBanner, TimerPill } from '@/components/ui';
+import { PrefsControl } from '@/components/PrefsControl';
+import { useTableEffects } from '@/hooks/useTableEffects';
+import { FxLayer } from '@/components/FxLayer';
 import { LobbyView } from '@/components/room/LobbyView';
 import { RoundView } from '@/components/room/RoundView';
 import { GameOverView } from '@/components/room/GameOverView';
@@ -74,36 +77,57 @@ export default function RoomPage() {
 }
 
 function RoomScreen({ snap, onLeave }: { snap: GameStateSnapshot; onLeave: () => void }) {
+  useTableEffects(snap);
   const inRound = snap.phase !== 'LOBBY' && snap.phase !== 'GAME_OVER';
   return (
-    <div className="min-h-dvh">
-      <ErrorBanner />
-      <ConnectionNotice />
-      <header className="sticky top-0 z-30 border-b-2 border-table-ink bg-table/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center gap-3 px-5 py-3 sm:px-8">
-          <Link href="/" className="text-lg font-black uppercase [font-stretch:125%]" aria-label="Home">
-            RAS
-          </Link>
-          <span className="font-bold tracking-[0.15em] text-mist">{snap.roomCode}</span>
-          {inRound && (
-            <span className="font-semibold">
-              Round {snap.round} of {snap.totalRounds}
+    <FxLayer>
+      <div className="min-h-dvh">
+        <ErrorBanner />
+        <ConnectionNotice />
+        <header className="sticky top-0 z-30 border-b-2 border-table-ink bg-table/95 backdrop-blur">
+          <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-3 sm:gap-3 sm:px-8">
+            <Link
+              href="/"
+              className="text-lg font-black uppercase [font-stretch:125%]"
+              aria-label="Home"
+            >
+              RAS
+            </Link>
+            <span
+              className={`font-bold tracking-[0.15em] text-mist ${inRound ? 'hidden sm:inline' : ''}`}
+            >
+              {snap.roomCode}
             </span>
-          )}
-          <span className="flex-1" />
-          <TimerPill endsAt={snap.phaseEndsAt} />
-          <button type="button" className="font-bold text-mist underline-offset-4 hover:text-paper hover:underline" onClick={onLeave}>
-            Leave
-          </button>
-        </div>
-      </header>
+            {inRound && (
+              <span className="whitespace-nowrap font-semibold">
+                Round {snap.round} of {snap.totalRounds}
+                {(snap.settings.pointsToWin ?? 0) > 0 && (
+                  <span className="hidden font-normal text-mist sm:inline">
+                    , first to {snap.settings.pointsToWin}
+                  </span>
+                )}
+              </span>
+            )}
+            <span className="flex-1" />
+            <TimerPill endsAt={snap.phaseEndsAt} />
+            <PrefsControl />
+            <button
+              type="button"
+              className="font-bold text-mist underline-offset-4 hover:text-paper hover:underline"
+              onClick={onLeave}
+            >
+              Leave
+            </button>
+          </div>
+        </header>
 
-      <main className="mx-auto max-w-6xl px-5 py-6 sm:px-8 sm:py-8">
-        {snap.phase === 'LOBBY' && <LobbyView snap={snap} />}
-        {inRound && <RoundView snap={snap} />}
-        {snap.phase === 'GAME_OVER' && <GameOverView snap={snap} onLeave={onLeave} />}
-      </main>
-    </div>
+        <main className="mx-auto max-w-6xl px-5 py-6 sm:px-8 sm:py-8">
+          {snap.phase === 'LOBBY' && <LobbyView snap={snap} />}
+          {inRound && <RoundView snap={snap} />}
+          {snap.phase === 'GAME_OVER' && <GameOverView snap={snap} onLeave={onLeave} />}
+        </main>
+      </div>
+    </FxLayer>
   );
 }
 
@@ -125,7 +149,9 @@ function JoinForm({ code }: { code: string }) {
     return (
       <div className="text-center">
         <p className="text-2xl font-black [font-stretch:112%]">There’s no room {code}.</p>
-        <p className="mt-2 text-mist">Check the code with whoever invited you. Rooms close once everyone leaves.</p>
+        <p className="mt-2 text-mist">
+          Check the code with whoever invited you. Rooms close once everyone leaves.
+        </p>
         <Link href="/" className="btn btn-paper mt-6">
           Go to the home page
         </Link>
@@ -170,7 +196,11 @@ function JoinForm({ code }: { code: string }) {
           />
         </>
       )}
-      <button type="submit" className="btn btn-primary mt-6 w-full text-lg" disabled={!name.trim() || pending}>
+      <button
+        type="submit"
+        className="btn btn-primary mt-6 w-full text-lg"
+        disabled={!name.trim() || pending}
+      >
         {pending ? 'Joining…' : 'Join game'}
       </button>
     </form>

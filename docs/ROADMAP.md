@@ -37,6 +37,39 @@
 
 ---
 
+## Progress (2 Dec 2026, end of session)
+- **M1:** the game server is **live** at https://ras-game-server.onrender.com (Render, Singapore, free). The website is **blocked**: Vercel's GitHub app can't see the repo yet (owner action: GitHub → Settings → Applications → Vercel → give it access to `Retards_Against_Sanity`).
+- **M3: done**, except the login gate (needs M2). That covers the mod picker by tier, presets, mod-specific settings, "first to X points", the room password, and the QR invite.
+- **M4: done in the engine and UI.** That covers the reaction windows with NOPE! chains, Steal, the objection pause, Hand Shackle, Cone of Shame, the Traitor's accusations, the Last Man Standing auto-strike, the Final Boss prompt choice, the Unhinged Debate, the power-up tray, keep-or-burn, Double Down, Blank and Impersonate cards, the side deck, Auction wagers, Defense Attorney finalists, and the People's Court vote. Tests: `server/test/mods.test.ts` (20) plus a modded-round browser test.
+  - The Cone of Shame sound and the power-up animations followed in M7 and M6.
+- **M6: done**, apart from the 60 FPS phone trace. Motion is installed and used for:
+  - the deal and the slam (dust ring and shake)
+  - 2.5D card tilt and flick-to-play on phones
+  - the foil and 🔥 badge for win streaks
+  - the judge spotlight, gavel and CERTIFIED BANGER stamp
+  - a cue for every power-up (for example, the nuke flash with embers and the knockout ring)
+  - confetti at game over
+
+  "Reduce motion" and a screen-shake toggle are respected.
+- **M7: done.** Every `audioCue` is synthesised live with Web Audio, so there are no sound files, nothing copyrighted, and nothing to credit: it's streamer-safe by construction. Audio unlocks on the first tap. There's a volume slider and a mute toggle, both remembered per device. The countdown ticks only for players who still have to act. The TV shows a "Turn on sound" button.
+- **M8: done**, apart from the slimmer phone "controller" view. `/tv/[code]` is a host screen with these properties:
+  - It's not a player and never sees a hand.
+  - It gets the public table (`TABLE_SYNC`) and only the public reactions; secret Steals stay secret.
+  - It shows the big-screen layout and the join QR code.
+
+  Browser test: a TV and 3 phones.
+- **M9: done, except Sentry and pino** (Sentry needs the owner's account). It covers:
+  - Rate limits per socket and per IP.
+  - A bot load test (`npm -w server run load-test`).
+  - A browser test for a dropped, flapping and slow connection.
+
+  The load test found two bugs, now fixed:
+  - Defense Attorney finalists never reached players' screens until the timer ran out.
+  - The game-over snapshot said "round 7 of 6".
+
+  The network test found a third: a judge whose connection dropped lost the role at once. Now a dropped judge keeps it, and only leaving or being kicked hands it on.
+- **Not started:** M2 (needs Discord/Google sign-in credentials from the owner, and the Neon connector authorised) and M5 (needs M2).
+
 ## M2: Accounts, Postgres and the login gate
 *Goal: people can sign in, and sign-in unlocks modded rooms and deck editing.*
 
@@ -157,6 +190,8 @@
 ## M7: Sound
 *Goal: comedic timing through audio (GDD §6, plan Phase 8).*
 
+> **Built differently from the plan:** the sounds are synthesised with Web Audio (`client/src/lib/sound.ts`) instead of played from files with Howler. No files means no licences, no downloads and a streamer-safe game by default.
+
 - Howler.js, with audio unlocked on the first tap (iOS rules).
 - The sounds mapped to `audioCue` (card sounds, burns, gavel, airhorn, vine boom, countdown ticks, fanfare, crowd).
 - A master volume slider, a mute toggle, and a streamer-safe mode (no copyrighted stingers), remembered per device.
@@ -179,6 +214,11 @@
 ## M9: Hardening at scale
 *Goal: rock-solid with real crowds (plan Phase 9).*
 
+> **Status:** everything here is done except Sentry and pino. Graceful shutdown was done in M1.
+> - **Limits:** `server/src/limits.ts`, tested in `server/test/limits.test.ts`.
+> - **Load test:** `server/scripts/load-test.ts`. Last run: 21 rooms × 12 bots, all 126 rounds finished. Every snapshot passed its checks; the action-to-update delay was p95 10 ms; peak heap 58 MB.
+> - **Network test:** `e2e/vanilla-game.spec.ts`, "a dropped or slow connection keeps your seat".
+
 - Bot load test: 12 bot sockets per room, many rooms at once, firing random power-ups; state checks after every action.
 - Network chaos: rapid disconnects, airplane-mode toggles, and slow 3G (Playwright network throttling).
 - Rate limits per socket (actions per second) and per IP (room creation).
@@ -197,22 +237,30 @@ Fit these in whenever there's a gap.
 
 ---
 
-## Decisions needed
+## Decisions (answered by the owner, 2 Dec 2026)
 
-| # | Question | Needed by |
-| :--- | :--- | :--- |
-| D1 | Which sign-in providers: Discord and Google, or also email magic link? | M2 |
-| D2 | Display names: free text each game, or tied to the account? | M2 |
-| D3 | Add a "first to X points" way to end the game (the original plan's "victory threshold")? | M3 |
-| D4 | Steal Your Answer: what does the victim's "challenge" do, and who decides it? | M4 |
-| D5 | Reverse Card: always add a short veto pause (slightly slower vanilla-like flow), or require Reverse to be played *before* judging? | M4 |
-| D6 | Hand Shackle: next round only, or permanent? | M4 |
-| D7 | Cone of Shame: any time, or only after judging on a non-winner? | M4 |
-| D8 | NOPE!: how long is the reaction window, and can a NOPE! itself be NOPE!'d? | M4 |
-| D9 | The Traitor: exactly when does the traitor score? | M4 |
-| D10 | Last Man Standing: must the judge strike someone every round? | M4 |
-| D11 | Final Boss: how do challengers "defeat" the boss? | M4 |
-| D12 | Unhinged Debate: the full rules | M4 |
-| D13 | Black Market: the full rules (what's traded, what currency, how long) | M4 |
-| D14 | Point Siphon and VIP Pass (named in the old plan, not in the GDD): drop them, or define them? | M4 |
-| D15 | Challenge cards: parked; revisit when there are ideas | — |
+Where the owner's answer left something open, the gap was filled in and is marked *(interpretation)*. Change any of these by saying so.
+
+| # | Decision |
+| :--- | :--- |
+| D1 | **Sign-in:** Discord and Google only (one click; no passwords to store, no email service to run). Vanilla stays playable without an account. *(Chosen as best practice, as asked.)* |
+| D2 | **Names:** an account has its own name, and every game still asks for a nickname (prefilled with the last one used). |
+| D3 | **"First to X points"** is added as an optional way to end a game. The round limit still applies. |
+| D4 | **Steal Your Answer** (swaps answers) can be played any time **before the judge picks a winner**. There's no challenge. The victim gets an anonymous popup, "Your card is being stolen!", with a **5 s** timer, during which they can play **NOPE!** to cancel it. Nobody learns who played it. |
+| D5 | **Reverse Card:** with Power-Ups on, every verdict is followed by a short **objection pause** (5 s), so a pause no longer signals that someone holds a Reverse Card. Vanilla rooms have no pause. *(Interpretation: the owner answered "yes" to "always add a short pause".)* |
+| D6 | **Hand Shackle** lasts **2 rounds**, then the hand size comes back. |
+| D7 | **Cone of Shame** brands the target with a cone (shown next to their name until the end of the next round), plays an embarrassed sound on *their* device, and takes away **1 point** (never below 0). Playable any time during a round. |
+| D8 | **NOPE!** opens a **5 s** reaction window, and a NOPE! can itself be NOPE'd (a chain: an odd number of NOPE!s cancels the card). You can't NOPE! a card you played yourself. |
+| D9 | **The Traitor** *(designed by Claude, as asked)*: each round one non-judge is secretly the Traitor and plays as normal. While the judge deliberates, the other players may **accuse** someone. If **more than half** of them accuse the Traitor, the Traitor is caught and **loses 1 point**. Otherwise they get away with it and **gain 1 point**. The Traitor is revealed with the round results. |
+| D10 | **Last Man Standing:** the judge never strikes anyone. At the end of each round, the game strikes the **lowest-ranked player** who wasn't judging, with an animation. Three strikes and you're out. *(Interpretation: ties for last place go to whoever played their card latest, since hesitation is punished; "removes" is read as the GDD's 3-strike elimination.)* |
+| D11 | **The Final Boss:** for the last rounds, the leader becomes the permanent judge (the Boss). The **next three players in the rankings** each get one of those rounds, in which they **choose the next black card from 3 random options**. The challengers score as normal; anyone who overtakes the Boss by the end defeats them. |
+| D12 | **Unhinged Debate:** after the judge picks a winner, a **debate window** opens (45 s). The other players argue against the choice (in chat or out loud), then the judge either **keeps** the winner or **switches** to another answer. If the judge doesn't decide, the original winner stands. *(Interpretation of "contest the choice".)* |
+| D13 | **Black Market** is shelved: marked "coming later" and not selectable. |
+| D14 | **Point Siphon and VIP Pass** are dropped. |
+| D15 | **Challenge cards** stay parked. Some ideas are listed below for when there's time. |
+
+**Challenge card ideas (for D15, not scheduled):** cards drawn alongside the black card that make one player do something to earn a bonus:
+- **"Read it in a movie-trailer voice"** (voice chat): the judge awards +1 if they nailed it.
+- **"Answer with your eyes closed"**: your hand is shuffled and face-down for this round.
+- **"Hot seat"**: you must play within 5 seconds.
+- **"Plead your case"**: you get a Defense-Attorney-style 20 s pitch, even with that mod off.

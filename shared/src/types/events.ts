@@ -85,9 +85,24 @@ export interface JudgePickWinnerPayload {
   submissionId: string;
 }
 
-/** Judge marks the worst submission (for Last Man Standing / The Traitor). */
-export interface JudgeMarkWorstPayload {
-  submissionId: string;
+/** Play a NOPE! on the open reaction window. */
+export interface PlayNopePayload {
+  reactionId: string;
+}
+
+/** The Traitor: accuse a player of being the Traitor (during deliberation). */
+export interface AccusePayload {
+  playerId: string;
+}
+
+/** The Final Boss: the challenger picks this round's black card. */
+export interface ChoosePromptPayload {
+  blackCardId: string;
+}
+
+/** Unhinged Debate: the judge keeps the winner (null) or switches to another answer. */
+export interface DebateVerdictPayload {
+  submissionId: string | null;
 }
 
 /** Judge selects top-2 finalists (Defense Attorney mod). */
@@ -238,7 +253,8 @@ export interface CardsRevealedPayload {
 export interface PowerUpTriggeredPayload {
   powerUpId: string;
   powerUpType: PowerUpType;
-  activatedByPlayerId: string;
+  /** Omitted for targeted power-ups, which are anonymous. */
+  activatedByPlayerId?: string;
   targetPlayerId?: string;
   animationCue: AnimationCue;
   audioCue: AudioCue;
@@ -276,6 +292,10 @@ export interface PeoplesCourtVetoWindowPayload {
 
 /** Broadcast: round concluded with a winner. */
 export interface RoundEndPayload {
+  /** The Traitor: who it was, and whether the table caught them. */
+  traitor?: { playerId: string; playerName: string; caught: boolean; votes: number };
+  /** Last Man Standing: who took this round's strike. */
+  strike?: { playerId: string; playerName: string; strikes: number; eliminated: boolean };
   winnerPlayerId: string;
   winnerName: string;
   winningSubmission: Submission;
@@ -356,6 +376,16 @@ export interface GameStateSnapshot {
   vetoWindow: { initialWinnerId: string; requiredVotes: number; votesCast: number } | null;
   /** During ROUND_RESULTS: who won and with what. */
   lastRoundResult: RoundEndPayload | null;
+  /** A power-up waiting out its NOPE! window that you're allowed to know about. */
+  reaction: ReactionView | null;
+  /** Rhyme Time was played this round: answers must rhyme (a social rule). */
+  rhymeTimeActive: boolean;
+  /** The Final Boss: the challenger is choosing the black card. */
+  promptChoice: { chooserId: string; options: BlackCard[] } | null;
+  /** The Final Boss: who the Boss is and who still gets a turn to challenge. */
+  finalBoss: { bossId: string; challengerIds: string[] } | null;
+  /** Unhinged Debate: the answer the judge picked, now being contested. */
+  debate: { submissionId: string } | null;
   /** During GAME_OVER: the final scoreboard. */
   finalScores: GameOverPayload | null;
   you: {
@@ -364,9 +394,35 @@ export interface GameStateSnapshot {
     isJudge: boolean;
     isSpectating: boolean;
     hasSubmitted: boolean;
+    /** The Traitor: who you've accused this round (if anyone). */
+    accusedPlayerId: string | null;
     hand: HandUpdatePayload;
   };
 }
+
+/**
+ * A power-up waiting out its NOPE! window, as one player sees it.
+ * TARGET: it's aimed at you ("Your card is being stolen!"). PLAYER: you played
+ * it. WITNESS: a public card someone else played. Never names who played it.
+ */
+export interface ReactionView {
+  id: string;
+  powerUpType: PowerUpType;
+  role: 'TARGET' | 'PLAYER' | 'WITNESS';
+  endsAt: number;
+  /** An odd number of NOPE!s has been played: right now the card is cancelled. */
+  cancelled: boolean;
+  /** You hold a NOPE! and it's your turn to answer. */
+  canNope: boolean;
+}
+
+/**
+ * TV / host screen (M8): the public table only. No hand, no "you", and only
+ * reaction windows everyone may see (secret Steals stay secret).
+ */
+export type TableSnapshot = Omit<GameStateSnapshot, 'you' | 'reaction'> & {
+  reaction: { powerUpType: PowerUpType; endsAt: number; cancelled: boolean } | null;
+};
 
 /** Host: kick a player. */
 export interface KickPlayerPayload {
@@ -395,7 +451,6 @@ export interface ClientToServerEvents {
   ACTIVATE_POWERUP: (payload: ActivatePowerUpPayload) => void;
   DISCARD_POWERUP: (payload: DiscardPowerUpPayload) => void;
   JUDGE_PICK_WINNER: (payload: JudgePickWinnerPayload) => void;
-  JUDGE_MARK_WORST: (payload: JudgeMarkWorstPayload) => void;
   JUDGE_PICK_FINALISTS: (payload: JudgePickFinalistsPayload) => void;
   CAST_VETO_VOTE: (payload: CastVetoVotePayload) => void;
   TRIGGER_AFK_ACTION: (payload: TriggerAfkActionPayload) => void;
@@ -403,6 +458,10 @@ export interface ClientToServerEvents {
   PLACE_WAGER: (payload: PlaceWagerPayload) => void;
   RESOLVE_WHITE_CHOICE: (payload: ResolveWhiteChoicePayload) => void;
   LEAVE_ROOM: () => void;
+  PLAY_NOPE: (payload: PlayNopePayload) => void;
+  ACCUSE: (payload: AccusePayload) => void;
+  CHOOSE_PROMPT: (payload: ChoosePromptPayload) => void;
+  DEBATE_VERDICT: (payload: DebateVerdictPayload) => void;
   KICK_PLAYER: (payload: KickPlayerPayload) => void;
   UPDATE_SETTINGS: (payload: UpdateSettingsPayload) => void;
   PLAY_AGAIN: () => void;
@@ -429,7 +488,11 @@ export interface ServerToClientEvents {
   XRAY_REVEAL: (payload: XRayRevealPayload) => void;
   WHITE_CARD_CHOICE: (payload: WhiteCardChoicePayload) => void;
   STATE_SYNC: (payload: GameStateSnapshot) => void;
+  TABLE_SYNC: (payload: TableSnapshot) => void;
+  SCREEN_JOINED: (payload: { roomCode: string }) => void;
   HOST_CHANGED: (payload: HostChangedPayload) => void;
+  REACTION_WINDOW: (payload: ReactionView) => void;
+  POWERUP_CANCELLED: (payload: { powerUpType: PowerUpType }) => void;
   ERROR: (payload: ErrorPayload) => void;
   CHAT_MESSAGE: (payload: ChatMessagePayload) => void;
 }

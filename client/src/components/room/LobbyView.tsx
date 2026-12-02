@@ -9,7 +9,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { DeckInfo, GameStateSnapshot } from '@ras/shared';
 import { GAME_DEFAULTS, PlayerStatus, RoomVisibility } from '@ras/shared';
+import QRCode from 'qrcode';
 import { Scoreboard } from '@/components/ui';
+import { ModPicker, PointsToWin } from '@/components/room/ModPicker';
 import { SERVER_URL, startGame, updateSettings } from '@/lib/game-client';
 
 const ROUND_OPTIONS = [3, 5, 8, 10, 15, 20];
@@ -64,6 +66,13 @@ export function LobbyView({ snap }: { snap: GameStateSnapshot }) {
 
 function InvitePanel({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
+  const [qr, setQr] = useState<string | null>(null);
+  useEffect(() => {
+    // Scanning this opens the join page for the room.
+    QRCode.toDataURL(`${window.location.origin}/room/${code}`, { margin: 1, width: 176 })
+      .then(setQr)
+      .catch(() => setQr(null));
+  }, [code]);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(`${window.location.origin}/room/${code}`);
@@ -74,17 +83,44 @@ function InvitePanel({ code }: { code: string }) {
     }
   };
   return (
-    <section className="rounded-2xl bg-table-deep p-5 sm:p-6" aria-label="Invite players">
-      <p className="font-semibold text-mist">Room code</p>
-      <p className="mt-1 text-[clamp(3rem,14vw,5.5rem)] font-black leading-none tracking-[0.12em] text-sticker [font-stretch:125%]">
-        {code}
-      </p>
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <button type="button" className="btn btn-paper" onClick={copy}>
-          {copied ? 'Link copied' : 'Copy invite link'}
-        </button>
-        <span className="text-mist">Friends can also enter the code on the home page.</span>
+    <section
+      className="flex flex-wrap items-center justify-between gap-5 rounded-2xl bg-table-deep p-5 sm:p-6"
+      aria-label="Invite players"
+    >
+      <div>
+        <p className="font-semibold text-mist">Room code</p>
+        <p className="mt-1 text-[clamp(3rem,14vw,5.5rem)] font-black leading-none tracking-[0.12em] text-sticker [font-stretch:125%]">
+          {code}
+        </p>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <button type="button" className="btn btn-paper" onClick={copy}>
+            {copied ? 'Link copied' : 'Copy invite link'}
+          </button>
+          <span className="text-mist">Or scan the code with a phone camera.</span>
+        </div>
+        <p className="mt-3 text-mist">
+          Playing in one room?{' '}
+          <a
+            href={`/tv/${code}`}
+            target="_blank"
+            rel="noopener"
+            className="font-bold text-paper underline underline-offset-4"
+          >
+            Open the TV screen
+          </a>{' '}
+          on a laptop or smart TV everyone can see.
+        </p>
       </div>
+      {qr && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={qr}
+          alt={`QR code that opens room ${code}`}
+          width={132}
+          height={132}
+          className="rounded-lg bg-paper p-1.5"
+        />
+      )}
     </section>
   );
 }
@@ -96,7 +132,7 @@ function SettingsPanel({ snap, editable }: { snap: GameStateSnapshot; editable: 
       <h2 className="text-xl font-black [font-stretch:112%]">Game settings</h2>
       {!editable && <p className="mt-1 text-mist">Only the host can change these.</p>}
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-3">
+      <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Choice
           label="Rounds"
           value={s.maxRounds}
@@ -118,6 +154,7 @@ function SettingsPanel({ snap, editable }: { snap: GameStateSnapshot; editable: 
           disabled={!editable}
           onChange={(v) => updateSettings({ handSize: v })}
         />
+        <PointsToWin value={s.pointsToWin ?? 0} editable={editable} />
       </div>
 
       <fieldset className="mt-5" disabled={!editable}>
@@ -147,6 +184,10 @@ function SettingsPanel({ snap, editable }: { snap: GameStateSnapshot; editable: 
       </fieldset>
 
       <DeckPicker selected={s.selectedDeckIds} editable={editable} />
+
+      <ModPicker snap={snap} editable={editable} />
+
+      {editable && <PasswordField hasPassword={s.hasPassword} />}
     </section>
   );
 }
@@ -251,5 +292,46 @@ function DeckPicker({ selected, editable }: { selected: string[]; editable: bool
         </ul>
       )}
     </fieldset>
+  );
+}
+
+/** Host: lock the room with a password (players are asked for it when joining). */
+function PasswordField({ hasPassword }: { hasPassword: boolean }) {
+  const [value, setValue] = useState('');
+  return (
+    <form
+      className="mt-6"
+      onSubmit={(e) => {
+        e.preventDefault();
+        updateSettings({ password: value.trim() });
+        setValue('');
+      }}
+    >
+      <label htmlFor="room-password" className="mb-1.5 block font-bold">
+        Room password
+      </label>
+      <p className="mb-2 text-sm text-mist">
+        {hasPassword ? 'This room has a password.' : 'Anyone with the code can join.'}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <input
+          id="room-password"
+          className="field max-w-xs"
+          type="password"
+          value={value}
+          maxLength={64}
+          placeholder={hasPassword ? 'New password' : 'Set a password'}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        <button type="submit" className="btn btn-paper" disabled={!value.trim()}>
+          {hasPassword ? 'Change password' : 'Set password'}
+        </button>
+        {hasPassword && (
+          <button type="button" className="btn btn-quiet" onClick={() => updateSettings({ password: '' })}>
+            Remove password
+          </button>
+        )}
+      </div>
+    </form>
   );
 }

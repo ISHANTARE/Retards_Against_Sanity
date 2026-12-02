@@ -24,3 +24,7 @@ services:
       # (comma-separate several). Set this in the Render dashboard.
       - key: CLIENT_URL
         sync: false
+      # Render sits behind Cloudflare, which puts the real visitor IP here.
+      # Used for the per-IP limits (rooms created, open connections).
+      - key: CLIENT_IP_HEADER
+        value: true-client-ip

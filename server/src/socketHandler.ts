@@ -28,7 +28,10 @@ import {
   ActivatePowerUpSchema,
   DiscardPowerUpSchema,
   JudgePickWinnerSchema,
-  JudgeMarkWorstSchema,
+  PlayNopeSchema,
+  AccuseSchema,
+  ChoosePromptSchema,
+  DebateVerdictSchema,
   JudgePickFinalistsSchema,
   CastVetoVoteSchema,
   TriggerAfkActionSchema,
@@ -43,6 +46,7 @@ import {
 import { roomManager } from './engine';
 import type { GameEvent, GameRoom } from './engine';
 import { deckService } from './services/deckService';
+import { DEFAULT_LIMITS, SlidingWindow, TokenBucket, clientIp, type Limits } from './limits';
 
 type TypedServer = Server<ClientToServerEvents, ServerToClientEvents>;
 type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
@@ -113,18 +117,55 @@ function setRoomTimer(room: GameRoom, seconds: number, callback: () => void): vo
   const delayMs = seconds * 1000 * timerScale;
   // Clients count down to this (STATE_SYNC.phaseEndsAt).
   room.phaseEndsAt = Date.now() + delayMs;
-  const timer = setTimeout(() => {
+  const fire = () => {
     roomTimers.delete(room.roomCode);
-    room.phaseEndsAt = null;
     // The room may have been deleted (or its code reused) since the timer was set.
     if (roomManager.getRoom(room.roomCode) !== room) return;
+    // A power-up is waiting out its NOPE! window: let it resolve first, so a
+    // round can't end in the middle of a Steal (D4) or a NOPE! chain (D8).
+    if (room.pendingReaction) {
+      const wait = Math.max(50, (room.pendingReaction.endsAt - Date.now()) * timerScale + 250);
+      roomTimers.set(room.roomCode, setTimeout(fire, wait));
+      return;
+    }
+    room.phaseEndsAt = null;
     try {
       callback();
     } catch (err) {
       console.error(`[timer] room ${room.roomCode}:`, err);
     }
-  }, delayMs);
-  roomTimers.set(room.roomCode, timer);
+  };
+  roomTimers.set(room.roomCode, setTimeout(fire, delayMs));
+}
+
+// ─── Reaction windows (NOPE!) ────────────────────────────────────────────────
+// One timer per room for the open NOPE! window. It's re-armed whenever the
+// window changes (a NOPE! restarts it) and resolves the card when it closes.
+
+const reactionTimers: Map<string, { id: string; endsAt: number; timer: NodeJS.Timeout }> = new Map();
+
+function cancelReactionTimer(roomCode: string): void {
+  const t = reactionTimers.get(roomCode);
+  if (t) clearTimeout(t.timer);
+  reactionTimers.delete(roomCode);
+}
+
+function syncReactionTimer(io: TypedServer, room: GameRoom): void {
+  const r = room.pendingReaction;
+  const current = reactionTimers.get(room.roomCode);
+  if (!r) {
+    cancelReactionTimer(room.roomCode);
+    return;
+  }
+  if (current && current.id === r.id && current.endsAt === r.endsAt) return;
+  cancelReactionTimer(room.roomCode);
+  const delay = Math.max(0, (r.endsAt - Date.now()) * timerScale);
+  const timer = setTimeout(() => {
+    reactionTimers.delete(room.roomCode);
+    if (roomManager.getRoom(room.roomCode) !== room) return;
+    act(io, room, () => room.resolvePendingReaction());
+  }, delay);
+  reactionTimers.set(room.roomCode, { id: r.id, endsAt: r.endsAt, timer });
 }
 
 /**
@@ -136,6 +177,7 @@ function act(io: TypedServer, room: GameRoom, action: () => GameEvent[]): void {
   const events = action();
   dispatchEvents(io, events, room.roomCode);
   syncTimers(io, room, before);
+  syncReactionTimer(io, room);
   syncRoom(io, room);
 }
 
@@ -150,14 +192,63 @@ function syncRoom(io: TypedServer, room: GameRoom): void {
     if (p.status === PlayerStatus.DISCONNECTED) continue;
     io.to(p.socketId).emit('STATE_SYNC', room.buildSnapshot(p.id, now));
   }
+  const screens = roomScreens.get(room.roomCode);
+  if (screens && screens.size > 0) {
+    const table = room.buildTableSnapshot(now);
+    for (const sid of screens) io.to(sid).emit('TABLE_SYNC', table);
+  }
+}
+
+// ─── TV / host screens (M8) ──────────────────────────────────────────────────
+// A screen watches a room without being a player: no hand, never the judge,
+// not counted anywhere. It gets the public table (TABLE_SYNC) and the room's
+// broadcast cues for sounds and animations.
+
+const roomScreens: Map<string, Set<string>> = new Map(); // roomCode → socket ids
+const screenRoomOf: Map<string, string> = new Map(); // socket id → roomCode
+
+function addScreen(roomCode: string, socketId: string): void {
+  removeScreen(socketId);
+  if (!roomScreens.has(roomCode)) roomScreens.set(roomCode, new Set());
+  roomScreens.get(roomCode)!.add(socketId);
+  screenRoomOf.set(socketId, roomCode);
+}
+
+function removeScreen(socketId: string): string | undefined {
+  const roomCode = screenRoomOf.get(socketId);
+  if (!roomCode) return undefined;
+  screenRoomOf.delete(socketId);
+  roomScreens.get(roomCode)?.delete(socketId);
+  if (roomScreens.get(roomCode)?.size === 0) roomScreens.delete(roomCode);
+  return roomCode;
+}
+
+function dropRoomScreens(roomCode: string): void {
+  for (const sid of roomScreens.get(roomCode) ?? []) screenRoomOf.delete(sid);
+  roomScreens.delete(roomCode);
 }
 
 /** Periodic housekeeping: expire seats, close abandoned/finished rooms. */
+// ─── Abuse limits (M9) ───────────────────────────────────────────────────────
+
+let limits: Limits = { ...DEFAULT_LIMITS };
+let roomCreations = new SlidingWindow(limits.roomsPerIp, limits.roomWindowMs);
+const connectionsByIp: Map<string, number> = new Map();
+
+/** Test-only: set the abuse limits (and forget everything counted so far). */
+export function __setLimitsForTests(overrides: Partial<Limits> = {}): void {
+  limits = { ...DEFAULT_LIMITS, ...overrides };
+  roomCreations = new SlidingWindow(limits.roomsPerIp, limits.roomWindowMs);
+}
+
 function sweepRooms(io: TypedServer, now: number): void {
+  roomCreations.sweep(now);
   for (const { room, events, closed } of roomManager.sweep(now)) {
     if (closed) {
       clearRoomTimer(room.roomCode);
       cancelHostTimer(room.roomCode);
+      cancelReactionTimer(room.roomCode);
+      dropRoomScreens(room.roomCode);
       io.in(room.roomCode).socketsLeave(room.roomCode);
       continue;
     }
@@ -228,6 +319,20 @@ function syncTimers(
     case GamePhase.VERDICT_AND_VETO:
       startVetoTimer(io, room);
       break;
+    case GamePhase.PROMPT_CHOICE:
+      // The Final Boss: the challenger gets a while to choose, then option 1 is used.
+      setRoomTimer(room, GAME_DEFAULTS.PROMPT_CHOICE_SECONDS, () => {
+        if (room.phase !== GamePhase.PROMPT_CHOICE) return;
+        act(io, room, () => room.autoChoosePrompt());
+      });
+      break;
+    case GamePhase.DEBATE:
+      // Unhinged Debate: if the judge doesn't decide, their original pick stands.
+      setRoomTimer(room, GAME_DEFAULTS.DEBATE_SECONDS, () => {
+        if (room.phase !== GamePhase.DEBATE) return;
+        act(io, room, () => room.debateVerdict(null));
+      });
+      break;
     case GamePhase.ROUND_RESULTS:
       setRoomTimer(room, GAME_DEFAULTS.RESULTS_PAUSE_SECONDS, () => {
         if (room.phase !== GamePhase.ROUND_RESULTS) return;
@@ -297,7 +402,12 @@ function startJudgeTimer(io: TypedServer, room: GameRoom, seconds: number): void
 }
 
 function startVetoTimer(io: TypedServer, room: GameRoom): void {
-  setRoomTimer(room, GAME_DEFAULTS.DEFAULT_VETO_TIMER, () => {
+  // People's Court gets its full vote window; otherwise (Power-Ups on) it's the
+  // short objection pause for a Reverse Card (D5).
+  const seconds = room.hasMod(GameMod.PEOPLES_COURT)
+    ? GAME_DEFAULTS.DEFAULT_VETO_TIMER
+    : GAME_DEFAULTS.OBJECTION_PAUSE_SECONDS;
+  setRoomTimer(room, seconds, () => {
     if (room.phase !== GamePhase.VERDICT_AND_VETO) return;
     act(io, room, () => room.resolveVerdict());
   });
@@ -349,6 +459,49 @@ export function registerSocketHandlers(io: TypedServer): void {
     let lastChatAt = 0;
 
     const sendError = (code: string, message: string) => socket.emit('ERROR', { code, message });
+
+    // ── Abuse limits (M9) ──────────────────────────────────────────────
+    const ip = clientIp(socket.handshake);
+    const open = (connectionsByIp.get(ip) ?? 0) + 1;
+    connectionsByIp.set(ip, open);
+    socket.on('disconnect', () => {
+      const left = (connectionsByIp.get(ip) ?? 1) - 1;
+      if (left <= 0) connectionsByIp.delete(ip);
+      else connectionsByIp.set(ip, left);
+    });
+    if (open > limits.connectionsPerIp) {
+      sendError('TOO_MANY_CONNECTIONS', 'Too many connections from your network. Close some game tabs and try again.');
+      socket.disconnect(true);
+      return;
+    }
+
+    // Every incoming event spends a token. Floods are dropped (with a notice
+    // at most every 2 s); a socket that keeps flooding is cut off.
+    const bucket = new TokenBucket(limits.socketBurst, limits.socketPerSecond);
+    let dropped = 0;
+    let floodStartedAt = 0;
+    let lastNoticeAt = 0;
+    socket.use((_packet, next) => {
+      const now = Date.now();
+      if (bucket.take(now)) {
+        next();
+        return;
+      }
+      if (now - floodStartedAt > limits.floodWindowMs) {
+        floodStartedAt = now;
+        dropped = 0;
+      }
+      dropped++;
+      if (dropped >= limits.floodDisconnectAfter) {
+        sendError('RATE_LIMITED', 'You were disconnected for sending too many actions.');
+        socket.disconnect(true);
+        return;
+      }
+      if (now - lastNoticeAt > 2000) {
+        lastNoticeAt = now;
+        sendError('RATE_LIMITED', 'Slow down! Some of your actions were ignored.');
+      }
+    });
 
     /**
      * Registers a handler whose payload is validated first. Bad payloads get an
@@ -402,8 +555,12 @@ export function registerSocketHandlers(io: TypedServer): void {
 
     // ── CREATE_ROOM ────────────────────────────────────────────────────
     on('CREATE_ROOM', CreateRoomSchema, async (payload) => {
-      if (context() || creatingRoom) {
+      if (context() || creatingRoom || screenRoomOf.has(socket.id)) {
         sendError('ALREADY_IN_ROOM', 'You are already in a room.');
+        return;
+      }
+      if (!roomCreations.hit(ip)) {
+        sendError('RATE_LIMITED', 'Too many new rooms from your network. Try again in a few minutes.');
         return;
       }
       creatingRoom = true;
@@ -447,6 +604,23 @@ export function registerSocketHandlers(io: TypedServer): void {
       const room = roomManager.getRoom(payload.roomCode);
       if (!room) {
         sendError('ROOM_NOT_FOUND', 'Room not found.');
+        return;
+      }
+
+      // TV / host screen (M8): watches the table, never plays.
+      if (payload.isHostScreen) {
+        if (room.settings.password && payload.password !== room.settings.password) {
+          sendError('WRONG_PASSWORD', 'Incorrect room password.');
+          return;
+        }
+        addScreen(room.roomCode, socket.id);
+        socket.join(room.roomCode);
+        socket.emit('SCREEN_JOINED', { roomCode: room.roomCode });
+        socket.emit('TABLE_SYNC', room.buildTableSnapshot());
+        return;
+      }
+      if (screenRoomOf.has(socket.id)) {
+        sendError('ALREADY_IN_ROOM', 'This screen is showing a room. Open the game in another tab to play.');
         return;
       }
 
@@ -502,6 +676,11 @@ export function registerSocketHandlers(io: TypedServer): void {
 
     // ── LEAVE_ROOM ─────────────────────────────────────────────────────
     on('LEAVE_ROOM', NoPayloadSchema, () => {
+      const screenRoom = removeScreen(socket.id);
+      if (screenRoom) {
+        socket.leave(screenRoom);
+        return;
+      }
       const ctx = context();
       if (!ctx) return;
       const { room, player } = ctx;
@@ -685,14 +864,43 @@ export function registerSocketHandlers(io: TypedServer): void {
     on('JUDGE_PICK_WINNER', JudgePickWinnerSchema, (payload) => {
       const ctx = judgeContext();
       if (!ctx) return;
+      if (ctx.room.pendingReaction) {
+        sendError('WAIT_FOR_REACTION', 'Hold on, a power-up is being played. Try again in a moment.');
+        return;
+      }
       act(io, ctx.room, () => ctx.room.judgePickWinner(payload.submissionId));
     });
 
-    // ── JUDGE_MARK_WORST ───────────────────────────────────────────────
-    on('JUDGE_MARK_WORST', JudgeMarkWorstSchema, (payload) => {
+    // ── DEBATE_VERDICT (Unhinged Debate: keep or switch) ───────────────
+    on('DEBATE_VERDICT', DebateVerdictSchema, (payload) => {
       const ctx = judgeContext();
       if (!ctx) return;
-      act(io, ctx.room, () => ctx.room.judgeMarkWorst(payload.submissionId));
+      act(io, ctx.room, () => ctx.room.debateVerdict(payload.submissionId));
+    });
+
+    // ── PLAY_NOPE (answer a power-up within its window) ────────────────
+    on('PLAY_NOPE', PlayNopeSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      act(io, ctx.room, () => {
+        const events = ctx.room.playNope(ctx.player.id, payload.reactionId);
+        if (events.length === 0) sendError('NOPE_REJECTED', 'You can’t play a NOPE! on that right now.');
+        return events;
+      });
+    });
+
+    // ── ACCUSE (The Traitor) ───────────────────────────────────────────
+    on('ACCUSE', AccuseSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      act(io, ctx.room, () => ctx.room.accuse(ctx.player.id, payload.playerId));
+    });
+
+    // ── CHOOSE_PROMPT (The Final Boss challenger) ──────────────────────
+    on('CHOOSE_PROMPT', ChoosePromptSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      act(io, ctx.room, () => ctx.room.choosePrompt(ctx.player.id, payload.blackCardId));
     });
 
     // ── JUDGE_PICK_FINALISTS (Defense Attorney) ────────────────────────
@@ -706,6 +914,8 @@ export function registerSocketHandlers(io: TypedServer): void {
       // Finalists get their defense time, then the judge has the normal grace
       // period to confirm. If they still don't, a finalist is picked at random.
       startJudgeTimer(io, room, room.settings.defenseTimerSeconds + GAME_DEFAULTS.JUDGE_AFK_GRACE);
+      // Snapshots carry the finalists and the new countdown.
+      syncRoom(io, room);
     });
 
     // ── CAST_VETO_VOTE ─────────────────────────────────────────────────
@@ -748,6 +958,7 @@ export function registerSocketHandlers(io: TypedServer): void {
 
     // ── DISCONNECT ─────────────────────────────────────────────────────
     socket.on('disconnect', () => {
+      removeScreen(socket.id);
       const ctx = roomManager.unregisterSocket(socket.id);
       if (!ctx) return;
       const { room, playerId } = ctx;

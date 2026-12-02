@@ -386,11 +386,16 @@ async function runTestSuite() {
     const cone = createPowerUpCard(PowerUpType.CONE_OF_SHAME);
     p1.powerUps.push(shackle, cone);
 
+    // Targeted cards wait out the target's NOPE! window first (D4/D8).
     room.activatePowerUp(p1.id, shackle.id, p2.id);
-    assert.strictEqual(p2.handSize, 6);
+    room.resolvePendingReaction();
+    assert.strictEqual(room.toPublicPlayer(p2).handSize, 6, 'shackled hand should be one smaller (D6)');
+    assert.strictEqual(p2.handSize, 7, 'the shackle must not change the base hand size');
 
     room.activatePowerUp(p1.id, cone.id, p2.id);
+    room.resolvePendingReaction();
     assert.strictEqual(p2.score, 1);
+    assert.strictEqual(room.toPublicPlayer(p2).hasCone, true, 'cone should be shown (D7)');
   });
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -566,12 +571,13 @@ async function runTestSuite() {
     room.addPlayer('s3', 'P3', 'a3');
     room.startGame();
 
-    // Hand Knockout
+    // Hand Knockout (public card: resolves after its NOPE! window)
     const ko = createPowerUpCard(PowerUpType.HAND_KNOCKOUT);
     p1.powerUps.push(ko);
     const p2Before = p2.hand.length;
     room.activatePowerUp(p1.id, ko.id);
-    if (p2.id !== room.currentJudgeId) {
+    room.resolvePendingReaction();
+    if (p2.id !== room.currentJudgeId && p1.id !== room.currentJudgeId) {
       assert.strictEqual(p2.hand.length, p2Before - 1);
     }
 
@@ -579,6 +585,7 @@ async function runTestSuite() {
     const emp = createPowerUpCard(PowerUpType.EMP_JAMMER);
     p1.powerUps.push(emp);
     room.activatePowerUp(p1.id, emp.id);
+    room.resolvePendingReaction();
     assert.strictEqual(room.empRoundsRemaining, 2);
 
     const mul = createPowerUpCard(PowerUpType.CARD_MULLIGAN);
@@ -586,7 +593,7 @@ async function runTestSuite() {
     assert.strictEqual(room.activatePowerUp(p2.id, mul.id).length, 0);
   });
 
-  await test('LastManStanding', '3 strikes from judgeMarkWorst eliminates player from active play', () => {
+  await test('LastManStanding', 'the game strikes the lowest-ranked player each round; 3 strikes eliminates (D10)', () => {
     const room = new GameRoom({
       maxRounds: 10,
       activeMods: [GameMod.LAST_MAN_STANDING],
@@ -600,25 +607,26 @@ async function runTestSuite() {
     room.addPlayer('s4', 'P4', 'a4');
     room.startGame();
 
-    const target = Array.from(room.players.values()).find((p) => p.id !== room.currentJudgeId)!;
+    const nonJudges = room.getParticipatingPlayers().filter((p) => p.id !== room.currentJudgeId);
+    const target = nonJudges[0];
+    for (const p of nonJudges) p.score = 5;
+    target.score = 0; // clearly at the bottom of the rankings
     target.strikes = 2; // One more strike -> eliminated
 
     room.currentBlackCard!.pickCount = 1;
-    const nonJudges = room.getParticipatingPlayers().filter((p) => p.id !== room.currentJudgeId);
     for (const nj of nonJudges) room.submitCards(nj.id, [nj.hand[0].id]);
     room.advanceToDeliberation();
 
-    const worstSub = room.submissions.get(target.id)!;
     const winSub = Array.from(room.submissions.values()).find((s) => s.playerId !== target.id)!;
-    room.judgeMarkWorst(worstSub.submissionId);
     room.judgePickWinner(winSub.submissionId);
 
+    assert.strictEqual(room.lastRoundResult?.strike?.playerId, target.id);
     assert.strictEqual(target.strikes, 3);
     assert.strictEqual(target.isEliminated, true);
     assert.strictEqual(target.status, PlayerStatus.SPECTATING);
   });
 
-  await test('Apocalypse & FinalBoss', 'APOCALYPSE_MODE injects SPEEDRUN at round 5; THE_FINAL_BOSS crowns leader as judge', () => {
+  await test('Apocalypse & FinalBoss', 'APOCALYPSE_MODE injects SPEEDRUN at round 5; THE_FINAL_BOSS judges the last rounds while challengers pick prompts (D11)', () => {
     const room = new GameRoom({
       maxRounds: 6,
       activeMods: [GameMod.APOCALYPSE_MODE, GameMod.THE_FINAL_BOSS],
@@ -632,8 +640,10 @@ async function runTestSuite() {
     room.startGame();
 
     p1.score = 99; // Clear leader
+    p2.score = 50; // Clear runner-up
 
-    for (let r = 1; r <= 5; r++) {
+    // 3 players → 2 challengers → the Boss judges the last 2 rounds (5 and 6).
+    for (let r = 1; r <= 4; r++) {
       room.currentBlackCard!.pickCount = 1;
       for (const nj of room.getParticipatingPlayers().filter((p) => p.id !== room.currentJudgeId)) {
         room.submitCards(nj.id, [nj.hand[0].id]);
@@ -645,11 +655,20 @@ async function runTestSuite() {
     }
 
     assert.strictEqual(room.hasMod(GameMod.SPEEDRUN), true);
-    assert.strictEqual(room.currentRound, 6);
-    assert.strictEqual(room.currentJudgeId, p1.id, 'Final Boss leader must be final round judge');
+    assert.strictEqual(room.currentRound, 5);
+    assert.strictEqual(room.phase, GamePhase.PROMPT_CHOICE, 'the challenger should be choosing the prompt');
+    assert.strictEqual(room.currentJudgeId, p1.id, 'the leader is the Final Boss judge');
+    const snap = room.buildSnapshot(p2.id);
+    assert.strictEqual(snap.promptChoice?.chooserId, p2.id, 'runner-up picks first');
+    assert.strictEqual(snap.promptChoice?.options.length, 3);
+    assert.strictEqual(room.choosePrompt(p3.id, snap.promptChoice!.options[0].id).length, 0, 'only the challenger chooses');
+    const chosen = snap.promptChoice!.options[1];
+    room.choosePrompt(p2.id, chosen.id);
+    assert.strictEqual(room.phase, GamePhase.SUBMISSION);
+    assert.strictEqual(room.currentBlackCard?.id, chosen.id);
   });
 
-  await test('Resiliency', 'Mid-round disconnect of pending submitter advances round; judge disconnect rotates judge; reconnectToken restores player next round', () => {
+  await test('Resiliency', 'Mid-round disconnect of pending submitter advances round; a dropped judge keeps the role, a judge who leaves hands it on; reconnectToken restores player next round', () => {
     const room = new GameRoom({ maxRounds: 10 });
     const { blackCards, whiteCards } = createMockCards(20, 120);
     room.loadCards(blackCards, whiteCards);
@@ -684,10 +703,26 @@ async function runTestSuite() {
     assert.strictEqual(room.currentRound, 2);
     assert.strictEqual(nonJudges[2].status, PlayerStatus.CONNECTED);
 
-    // Round 2: if current judge disconnects in SUBMISSION, a new judge is promoted
-    const r2JudgeId = room.currentJudgeId!;
-    room.disconnectPlayer(r2JudgeId);
-    assert.notStrictEqual(room.currentJudgeId, r2JudgeId);
+    // Round 2: the judge's connection drops in SUBMISSION → still the judge,
+    // and back as the judge (not a spectator) even once judging has started.
+    const r2Judge = room.players.get(room.currentJudgeId!)!;
+    room.disconnectPlayer(r2Judge.id);
+    assert.strictEqual(room.currentJudgeId, r2Judge.id, 'a dropped judge keeps the role');
+    for (const p of room.getParticipatingPlayers().filter((p) => p.id !== r2Judge.id)) {
+      room.submitCards(p.id, [p.hand[0].id]);
+    }
+    room.advanceToDeliberation();
+    assert.strictEqual(room.canForceJudgeAfk(), true, 'the table can resolve an absent judge at once');
+    const back = room.reconnectPlayer('s_judge_back', r2Judge.sessionToken)!;
+    assert.strictEqual(back.player.status, PlayerStatus.CONNECTED, 'the judge returns as the judge');
+    assert.strictEqual(room.canForceJudgeAfk(), false, 'a returned judge gets their time back');
+    room.judgePickWinner(Array.from(room.submissions.values())[0].submissionId);
+    room.advanceFromResults();
+
+    // Round 3: a judge who leaves on purpose hands the role on at once.
+    const r3JudgeId = room.currentJudgeId!;
+    room.leavePlayer(r3JudgeId, 'left');
+    assert.notStrictEqual(room.currentJudgeId, r3JudgeId);
     assert.strictEqual(room.players.get(room.currentJudgeId!)?.isJudge, true);
   });
 

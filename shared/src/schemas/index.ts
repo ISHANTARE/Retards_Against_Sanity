@@ -50,6 +50,12 @@ export const RoomSettingsInputSchema = z.object({
   visibility: z.enum(RoomVisibility).optional(),
   password: z.string().max(SETTINGS_LIMITS.password.max).optional(),
   sideDeckCostsPoint: z.boolean().optional(),
+  pointsToWin: z
+    .number()
+    .int()
+    .min(SETTINGS_LIMITS.pointsToWin.min)
+    .max(SETTINGS_LIMITS.pointsToWin.max)
+    .optional(),
 });
 
 // ── Client → Server payloads ────────────────────────────────────────────────
@@ -95,7 +101,13 @@ export const DiscardPowerUpSchema = z.object({ discardedPowerUpId: id });
 
 export const JudgePickWinnerSchema = z.object({ submissionId: id });
 
-export const JudgeMarkWorstSchema = z.object({ submissionId: id });
+export const PlayNopeSchema = z.object({ reactionId: id });
+
+export const AccuseSchema = z.object({ playerId: id });
+
+export const ChoosePromptSchema = z.object({ blackCardId: id });
+
+export const DebateVerdictSchema = z.object({ submissionId: id.nullable() });
 
 export const JudgePickFinalistsSchema = z.object({
   finalistSubmissionIds: z.tuple([id, id]),

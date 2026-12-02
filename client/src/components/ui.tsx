@@ -80,6 +80,31 @@ export function Scoreboard({ snap }: { snap: GameStateSnapshot }) {
               {inGame && submitted.has(p.id) && snap.phase === 'SUBMISSION' && (
                 <span className="text-xs font-bold text-mist">Played</span>
               )}
+              {p.id === snap.finalBoss?.bossId && inGame && (
+                <span className="rounded-full bg-paper px-2 py-0.5 text-xs font-black text-ink" title="The Final Boss">
+                  👑 Boss
+                </span>
+              )}
+              {inGame && p.winStreak >= 2 && (
+                <span
+                  className="text-sm font-black text-sticker"
+                  title={`${p.winStreak} wins in a row`}
+                  aria-label={`${p.winStreak} wins in a row`}
+                >
+                  🔥{p.winStreak}
+                </span>
+              )}
+              {p.hasCone && (
+                <span className="text-sm" title="Wearing the Cone of Shame" aria-label="Wearing the Cone of Shame">
+                  📣
+                </span>
+              )}
+              {p.strikes > 0 && (
+                <span className="text-xs font-black text-sticker" aria-label={`${p.strikes} strikes`}>
+                  {'✕'.repeat(p.strikes)}
+                </span>
+              )}
+              {p.isEliminated && <span className="text-xs font-bold text-mist">Out</span>}
               {gone && <span className="text-xs font-bold text-mist">Offline</span>}
               {inGame && <span className="w-8 text-right text-lg font-black tabular-nums">{p.score}</span>}
               {snap.you.isHost && !isYou && !inGame && (

@@ -130,7 +130,13 @@ export interface PowerUpDefinition {
     | 'punishment'
     | 'constraint';
   /** Which game phase this power-up can be activated in. */
+  /**
+   * Who may answer it with NOPE! before it takes effect:
+   * TARGETED (only the target, privately), PUBLIC (any other player), NONE (instant).
+   */
+  reaction: 'TARGETED' | 'PUBLIC' | 'NONE';
   timing:
+    | 'BEFORE_VERDICT'
     | 'ROUND_INIT'
     | 'INSTANT'
     | 'SUBMISSION'

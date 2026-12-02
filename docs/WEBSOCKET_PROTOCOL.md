@@ -322,6 +322,57 @@ After a verdict the room enters **`ROUND_RESULTS`** for 6 seconds (`phaseEndsAt`
 ### 7.6 Room lifecycle & cleanup
 - A **disconnected player keeps their seat** for 60 seconds in the lobby and 15 minutes mid-game (`RECONNECT_TOKEN_TTL_MINUTES`). After that they're removed.
 - **Reconnecting mid-round:** back during `SUBMISSION` → you play this round (`PLAYER_RECONNECTED.status: "PLAYING"`). Back later → you watch until the next round (`"SPECTATING_UNTIL_NEXT_ROUND"`); a card you'd already played still counts.
+- **The judge keeps the role through a dropped connection.** They have nothing to do until judging, so a refresh, or a phone switching apps, doesn't cost them it, and they always come back as the judge. If they're still gone when judging starts, anyone can resolve it at once with `TRIGGER_AFK_ACTION`, and the 90 s judge timer is the backstop. A judge who *leaves* or is kicked during `SUBMISSION` hands the role on immediately.
 - **Host grace period:** a disconnected host keeps the role for 30 s (`HOST_RECONNECT_GRACE_SECONDS`). After that a random connected player becomes host and everyone gets `HOST_CHANGED { previousHostId, newHostId }`. A host who sends `LEAVE_ROOM` hands over immediately.
 - **A room nobody is connected to** is closed after 2 minutes, so a host who refreshes the page doesn't lose the room.
 - **A finished room (`GAME_OVER`)** is closed 10 minutes after the game ends unless the host starts a new game.
+
+---
+
+## 8. Mods in play (owner rulings D3–D13, Dec 2026)
+
+### 8.1 Reaction windows and NOPE!
+- **Targeted power-ups** (Steal Your Answer, Hand Shackle, Cone of Shame) don't take effect immediately. Only the **target** (and the player) get `REACTION_WINDOW` and see `snapshot.reaction`. Nothing reveals who played the card.
+- **Public power-ups** (Nuclear Option, EMP, Hand Knockout, Reverse, Rhyme Time) open a window that **everyone** sees.
+- **Self-only power-ups** (Double Down, Mulligan, Tinfoil Hat, Black Market Pass, X-Ray) are instant.
+- `CLIENT -> SERVER: PLAY_NOPE { reactionId }`. Each NOPE! restarts the 5 s window. An odd number of NOPE!s cancels the card (`POWERUP_CANCELLED`). You can't NOPE! your own card.
+- While a window is open, phase timers wait and the judge gets `ERROR { code: "WAIT_FOR_REACTION" }`.
+- `snapshot.reaction`: `{ id, powerUpType, role: TARGET | PLAYER | WITNESS, endsAt, cancelled, canNope }`.
+
+### 8.2 New messages
+| Event | Payload | When |
+| :--- | :--- | :--- |
+| `ACCUSE` | `{ playerId }` | The Traitor: during DELIBERATION (`snapshot.you.accusedPlayerId`) |
+| `CHOOSE_PROMPT` | `{ blackCardId }` | The Final Boss: the challenger, during the new `PROMPT_CHOICE` phase (`snapshot.promptChoice`) |
+| `DEBATE_VERDICT` | `{ submissionId \| null }` | Unhinged Debate: the judge keeps (null) or switches, during the new `DEBATE` phase (`snapshot.debate`) |
+
+`JUDGE_MARK_WORST` is **removed**: Last Man Standing strikes are automatic.
+
+### 8.3 Results and snapshot additions
+- `ROUND_END` / `lastRoundResult` gain `traitor { playerId, playerName, caught, votes }` and `strike { playerId, playerName, strikes, eliminated }`.
+- Snapshot fields: `rhymeTimeActive`, `finalBoss { bossId, challengerIds }`, `players[].hasCone`, and `players[].handSize` (shown one smaller while Hand Shackled).
+- `settings.pointsToWin`: 0 means off.
+- With Power-Ups on, every verdict has a 5 s objection pause (`VERDICT_AND_VETO`), so it no longer signals that someone holds a Reverse Card.
+- `players[].winStreak`: rounds won in a row. Judging doesn't break a streak; losing a round does. The client uses it for the foil card and the 🔥 badge.
+
+---
+
+## 9. TV / host screen (M8, Dec 2026)
+
+A TV or other shared screen joins with `JOIN_ROOM { roomCode, password?, isHostScreen: true }` (`playerName` may be empty). It is **not a player**: no seat, no hand, never the judge, and it isn't counted anywhere.
+- `SERVER -> SCREEN: SCREEN_JOINED { roomCode }`, followed by `TABLE_SYNC`.
+- `SERVER -> SCREEN: TABLE_SYNC`: a `TableSnapshot`, sent with every `STATE_SYNC`. It is the snapshot minus `you`, and `reaction` is reduced to `{ powerUpType, endsAt, cancelled }`, sent only for windows everyone may see. A secret Steal never shows up on the TV.
+- The screen is in the room's Socket.io room, so it also gets the broadcast cues (`ROUND_START`, `POWERUP_TRIGGERED`, `ROUND_END`, …) for sound and animation.
+- Errors: `WRONG_PASSWORD`, `ROOM_NOT_FOUND`. A screen can't create a room or also join as a player (`ALREADY_IN_ROOM`). `LEAVE_ROOM` or disconnecting removes the screen; it rejoins on reconnect.
+
+---
+
+## 10. Abuse limits (M9, Dec 2026)
+
+| Limit | Default | What happens |
+| :--- | :--- | :--- |
+| Actions per socket | bursts of 30, then 12/s | Extra events are dropped. `ERROR { code: "RATE_LIMITED" }` is sent at most every 2 s. After 120 dropped events in a minute, the socket is disconnected. |
+| Rooms created per IP | 15 per 10 minutes (`ROOMS_PER_IP_PER_10_MIN`) | `CREATE_ROOM` gets `ERROR { code: "RATE_LIMITED" }`. |
+| Open connections per IP | 60 (`CONNECTIONS_PER_IP`) | `ERROR { code: "TOO_MANY_CONNECTIONS" }`, then a disconnect. |
+
+The IP is read from the header named in `CLIENT_IP_HEADER` (`true-client-ip` on Render, which sits behind Cloudflare), else from the socket address. `X-Forwarded-For` is never trusted, because its first entry is whatever the client sent. The per-IP limits are generous on purpose: households and classrooms share an IP.

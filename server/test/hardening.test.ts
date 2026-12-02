@@ -18,7 +18,7 @@ import {
   drawRandomCharacterCard,
   roomManager,
 } from '../src/engine';
-import { registerSocketHandlers, __setTimerScaleForTests } from '../src/socketHandler';
+import { registerSocketHandlers, __setLimitsForTests, __setTimerScaleForTests } from '../src/socketHandler';
 
 // ─── Harness ─────────────────────────────────────────────────────────────────
 
@@ -183,7 +183,8 @@ async function run() {
     const user = nonJudges(room)[0];
     const nuke = createPowerUpCard(PowerUpType.NUCLEAR_OPTION);
     user.powerUps.push(nuke);
-    const ev = room.activatePowerUp(user.id, nuke.id);
+    room.activatePowerUp(user.id, nuke.id);
+    const ev = room.resolvePendingReaction(); // public card: resolves after its NOPE! window
     assert.strictEqual(room.phase, GamePhase.SUBMISSION);
     assert.strictEqual(room.submissions.size, 0);
     assert.strictEqual(whiteCardCount(room), before, 'white cards leaked');
@@ -200,6 +201,7 @@ async function run() {
     const steal = createPowerUpCard(PowerUpType.STEAL_YOUR_ANSWER);
     thief.powerUps.push(steal);
     room.activatePowerUp(thief.id, steal.id, victim.id);
+    room.resolvePendingReaction(); // the victim didn't NOPE! it (D4)
     assert.strictEqual(room.submissions.size, 3);
     assert.strictEqual(whiteCardCount(room), before, 'white cards leaked');
     assert.deepStrictEqual(room.submissions.get(thief.id)!.whiteCards.map((c) => c.id), victimCards);
@@ -235,10 +237,10 @@ async function run() {
     assert.ok(subs.every((s: any) => s.whiteCards[0].text !== own), 'revealed own submission');
   });
 
-  await test('PowerUps', 'unimplemented NOPE! is never dealt', () => {
-    for (let i = 0; i < 2000; i++) {
-      assert.notStrictEqual(drawRandomPowerUp().type, PowerUpType.NOPE);
-    }
+  await test('PowerUps', 'NOPE! is dealt now that its reaction window exists (D8)', () => {
+    let seen = false;
+    for (let i = 0; i < 2000 && !seen; i++) seen = drawRandomPowerUp().type === PowerUpType.NOPE;
+    assert.ok(seen, 'NOPE! never came up in 2000 draws');
   });
 
   await test('PowerUps', 'Tinfoil Hat lets its holder act through an EMP; others stay jammed', () => {
@@ -291,6 +293,8 @@ async function run() {
   await new Promise<void>((r) => httpServer.listen(PORT, '127.0.0.1', () => r()));
 
   await test('Socket', 'malformed payloads on every event are rejected without crashing the server', async () => {
+    // 48 bad events in one burst: lift the flood limit (limits.test.ts covers it).
+    __setLimitsForTests({ socketBurst: 1000 });
     const s = await connect();
     const events = [
       'CREATE_ROOM', 'JOIN_ROOM', 'SUBMIT_CARD', 'ACTIVATE_POWERUP', 'DISCARD_POWERUP',
@@ -308,6 +312,7 @@ async function run() {
     await wait(100);
     assert.ok(s.connected, 'server dropped the connection / crashed');
     s.disconnect();
+    __setLimitsForTests();
   });
 
   await test('Socket', 'out-of-range room settings are rejected', async () => {

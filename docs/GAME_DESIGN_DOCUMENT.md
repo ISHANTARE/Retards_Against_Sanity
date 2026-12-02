@@ -146,6 +146,8 @@ Every round strictly adheres to an authoritative 7-phase lifecycle hook system, 
 
 ## 5. Spice Modifiers & Game Modes Catalog
 
+> **Owner rulings of 2 Dec 2026 (D1–D15 in [ROADMAP.md](ROADMAP.md#decisions-answered-by-the-owner-2-dec-2026)) take precedence over this section where they differ.** That covers the Traitor (accusations), Last Man Standing (automatic strikes), the Final Boss (challengers pick prompts), Unhinged Debate (a contest window), Steal and NOPE! (reaction windows), Hand Shackle (2 rounds), Cone of Shame, and Black Market (shelved).
+
 All mods and modes can be toggled independently or combined in custom lobbies:
 
 ### 5.1 Spice Modifiers (Round-Level Add-Ons)

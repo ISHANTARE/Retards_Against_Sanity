@@ -29,6 +29,7 @@ import {
   SETTINGS_LIMITS,
   getStartingPowerUpCount,
   POWERUP_REGISTRY,
+  MOD_REGISTRY,
 } from '@ras/shared';
 import type {
   Player,
@@ -55,6 +56,8 @@ import type {
   PlayerLeftPayload,
   HostChangedPayload,
   PlayerReconnectedPayload,
+  ReactionView,
+  TableSnapshot,
 } from '@ras/shared';
 import {
   CardPool,
@@ -77,6 +80,23 @@ export interface GameEvent {
   target: string;
   event: string;
   payload: unknown;
+}
+
+// ─── Reaction windows (NOPE!) ────────────────────────────────────────────────
+
+/**
+ * A power-up waiting out its NOPE! window (owner rulings D4/D8). TARGETED
+ * cards are seen only by their target (and the player); PUBLIC cards by all.
+ * Each NOPE! restarts the window; an odd number of NOPE!s cancels the card.
+ */
+export interface PendingReaction {
+  id: string;
+  card: PowerUpCard;
+  playerId: string;
+  targetPlayerId?: string;
+  kind: 'TARGETED' | 'PUBLIC';
+  nopes: Array<{ playerId: string; cardId: string }>;
+  endsAt: number;
 }
 
 // ─── Internal Player State ───────────────────────────────────────────────────
@@ -109,6 +129,7 @@ export interface InternalPlayer {
 
   // Per-player tracking
   consecutiveLosses: number;
+  winStreak: number;
   handSize: number;
   strikes: number;
   isEliminated: boolean;
@@ -118,6 +139,10 @@ export interface InternalPlayer {
 
   // Passive effect tracking
   tinfoilHatRoundsLeft: number;
+  /** Hand Shackle (D6): the last round with one card fewer in hand (0 = none). */
+  handShackleUntilRound: number;
+  /** Cone of Shame: rounds left wearing the cone (D7). */
+  coneRoundsLeft: number;
 
   // Reconnection
   sessionToken: string;
@@ -175,7 +200,11 @@ function normalizeSettings(merged: RoomSettings): RoomSettings {
   return {
     ...merged,
     password: merged.password || undefined,
-    activeMods: [...new Set(merged.activeMods ?? [])].filter((m) => KNOWN_MODS.has(m)),
+    // Unknown mods and shelved ("coming later") mods are dropped.
+    activeMods: [...new Set(merged.activeMods ?? [])].filter(
+      (m) => KNOWN_MODS.has(m) && !MOD_REGISTRY[m as GameMod].comingSoon,
+    ),
+    pointsToWin: clampSetting(merged.pointsToWin ?? 0, SETTINGS_LIMITS.pointsToWin, 0),
     maxRounds: clampSetting(merged.maxRounds, SETTINGS_LIMITS.maxRounds, defaults.maxRounds),
     maxPlayers: clampSetting(merged.maxPlayers, SETTINGS_LIMITS.maxPlayers, defaults.maxPlayers),
     handSize: clampSetting(merged.handSize, SETTINGS_LIMITS.handSize, defaults.handSize),
@@ -232,7 +261,22 @@ export class GameRoom {
   // ── Verdict state (for Reverse Card + People's Court + LMS) ──────────────
   private judgeFirstPickId: string | null = null;
   private judgeSecondPickId: string | null = null;
-  private worstSubmissionId: string | null = null;
+  // ── M4 mod state ───────────────────────────────────────────────────────
+  /** A power-up waiting out its NOPE! window (one at a time). */
+  pendingReaction: PendingReaction | null = null;
+  /** The Traitor: accuser → accused, this round. */
+  private accusations: Map<string, string> = new Map();
+  /** When each player submitted this round (Last Man Standing tie-break). */
+  private submittedAt: Map<string, number> = new Map();
+  private submissionCounter = 0;
+  /** The Final Boss: black cards offered to the challenger, and who chooses. */
+  private promptOptions: BlackCard[] | null = null;
+  private promptChooserId: string | null = null;
+  /** The Final Boss: fixed once the boss rounds begin. */
+  private finalBoss: { bossId: string; challengerIds: string[]; startRound: number } | null = null;
+  /** Unhinged Debate: the judge's contested pick, and whether the debate happened. */
+  private debateSubmissionId: string | null = null;
+  private debated = false;
   private reverseCardActive: boolean = false;
 
   // ── Defense Attorney state ───────────────────────────────────────────────
@@ -334,11 +378,14 @@ export class GameRoom {
       pendingWhiteChoice: null,
       sideDeckPullsThisRound: 0,
       consecutiveLosses: 0,
+      winStreak: 0,
       handSize: this.settings.handSize,
       strikes: 0,
       isEliminated: false,
       activeCharacterCard: null,
       tinfoilHatRoundsLeft: 0,
+      handShackleUntilRound: 0,
+      coneRoundsLeft: 0,
       sessionToken,
       disconnectedAt: null,
       hasLeft: false,
@@ -374,6 +421,10 @@ export class GameRoom {
    * Handles a player disconnecting mid-lobby or mid-game:
    * - Reassigns host if needed.
    * - If in SUBMISSION and all remaining active non-judges submitted, advances to INTERCEPTION.
+   * - A judge who drops keeps the role (they've nothing to do until judging, and
+   *   a refresh or a phone switching apps shouldn't cost them it). If they're
+   *   still gone when judging starts, anyone can pick a random winner at once
+   *   (canForceJudgeAfk). A judge who leaves or is kicked hands it on now.
    */
   disconnectPlayer(
     playerId: string,
@@ -404,8 +455,8 @@ export class GameRoom {
         return events;
       }
 
-      // If the active judge disconnected during SUBMISSION, rotate judge safely
-      if (playerId === this.currentJudgeId) {
+      // The judge left for good during SUBMISSION: pass the role on.
+      if (playerId === this.currentJudgeId && player.hasLeft) {
         player.isJudge = false;
         const candidate =
           remainingParticipating.find((p) => !this.submissions.has(p.id)) ??
@@ -468,9 +519,12 @@ export class GameRoom {
     // Owner rule: back while cards are still being chosen → play this round.
     // Back after that → watch until next round (a card you'd already played
     // still counts, because submissions are never removed on disconnect).
+    // The judge always comes back as the judge: there's no card to miss.
     const canPlayNow =
       this.phase === GamePhase.LOBBY ||
-      (this.phase === GamePhase.SUBMISSION && !player.isEliminated);
+      player.id === this.currentJudgeId ||
+      ((this.phase === GamePhase.SUBMISSION || this.phase === GamePhase.PROMPT_CHOICE) &&
+        !player.isEliminated);
     player.status = canPlayNow ? PlayerStatus.CONNECTED : PlayerStatus.SPECTATING;
 
     // Only claim the host role if nobody holds it at all (the host's own
@@ -688,11 +742,14 @@ export class GameRoom {
         pendingWhiteChoice: null,
         sideDeckPullsThisRound: 0,
         consecutiveLosses: 0,
+        winStreak: 0,
         handSize: this.settings.handSize,
         strikes: 0,
         isEliminated: false,
         activeCharacterCard: null,
         tinfoilHatRoundsLeft: 0,
+        handShackleUntilRound: 0,
+        coneRoundsLeft: 0,
       } satisfies Partial<InternalPlayer>);
     }
     if (this.players.size > 0 && ![...this.players.values()].some((p) => p.isHost)) {
@@ -713,6 +770,8 @@ export class GameRoom {
     this.judgeCharacterCard = null;
     this.empRoundsRemaining = 0;
     this.roundHistory = [];
+    this.finalBoss = null;
+    this.pendingReaction = null;
     this.revealOrder = [];
     this.vetoWindow = null;
     this.lastRoundResult = null;
@@ -810,8 +869,14 @@ export class GameRoom {
     this.auctionWagers.clear();
     this.judgeFirstPickId = null;
     this.judgeSecondPickId = null;
-    this.worstSubmissionId = null;
     this.reverseCardActive = false;
+    this.accusations.clear();
+    this.submittedAt.clear();
+    this.promptOptions = null;
+    this.promptChooserId = null;
+    this.debateSubmissionId = null;
+    this.debated = false;
+    this.pendingReaction = null;
     this.defenseFinalistIds = null;
     this.deliberationStartedAt = null;
     this.revealOrder = [];
@@ -835,6 +900,8 @@ export class GameRoom {
       this.currentRound > this.settings.maxRounds ||
       activeNonEliminated.length < 2
     ) {
+      // This round never starts: the game ends on the last one played.
+      this.currentRound--;
       return this.endGame();
     }
 
@@ -873,12 +940,17 @@ export class GameRoom {
       this.autoResolveWhiteChoice(p);
     }
 
-    if (
-      this.hasMod(GameMod.THE_FINAL_BOSS) &&
-      this.currentRound === this.settings.maxRounds
-    ) {
-      const leader = [...activeNonEliminated].sort((a, b) => b.score - a.score)[0];
-      this.currentJudgeId = leader?.id ?? null;
+    // The Final Boss (D11): for the last rounds the leader judges every round,
+    // and each of the next players in the rankings picks one round's prompt.
+    let promptChooserId: string | null = null;
+    const boss = this.updateFinalBoss(activeNonEliminated);
+    if (boss) {
+      this.currentJudgeId = boss.bossId;
+      const turn = this.currentRound - boss.startRound;
+      const chooser = this.players.get(boss.challengerIds[turn] ?? '');
+      if (chooser && chooser.status === PlayerStatus.CONNECTED && !chooser.isEliminated) {
+        promptChooserId = chooser.id;
+      }
     } else {
       this.judgeIndex = (this.judgeIndex + 1) % this.playerOrder.length;
       let attempts = 0;
@@ -910,6 +982,9 @@ export class GameRoom {
     for (const p of this.players.values()) {
       if (p.tinfoilHatRoundsLeft > 0) {
         p.tinfoilHatRoundsLeft--;
+      }
+      if (p.coneRoundsLeft > 0) {
+        p.coneRoundsLeft--;
       }
     }
 
@@ -962,12 +1037,34 @@ export class GameRoom {
       this.activeEventCard = drawRandomEventCard();
     }
 
-    // ── Draw Black Card ──────────────────────────────────────────────────
+    // ── Draw Black Card (or let a Final Boss challenger choose one) ──────
+    if (promptChooserId) {
+      const options: BlackCard[] = [];
+      for (let i = 0; i < GAME_DEFAULTS.PROMPT_CHOICE_OPTIONS; i++) {
+        const card = this.cardPool.drawBlackCard();
+        if (!card) break;
+        options.push(card);
+      }
+      if (options.length === 0) return this.endGame();
+      this.currentBlackCard = null;
+      this.promptOptions = options;
+      this.promptChooserId = promptChooserId;
+      this.phase = GamePhase.PROMPT_CHOICE;
+      return events;
+    }
+
     this.currentBlackCard = this.cardPool.drawBlackCard();
     if (!this.currentBlackCard) {
       return this.endGame();
     }
+    return this.beginSubmission(events);
+  }
 
+  /**
+   * Deals hands, applies the round's event card, announces the round, and
+   * opens SUBMISSION. Runs once the black card is known.
+   */
+  private beginSubmission(events: GameEvent[]): GameEvent[] {
     // ── Replenish non-judge hands before round-start Event hooks ─────────
     const nonJudges = this.getParticipatingPlayers().filter(
       (p) => p.id !== this.currentJudgeId,
@@ -1013,6 +1110,57 @@ export class GameRoom {
     }
 
     return events;
+  }
+
+  /**
+   * The Final Boss (D11): once the last rounds begin, fix the Boss (the
+   * leader; ties broken at random) and up to three challengers (the next in
+   * the rankings). Returns the boss state, or null outside the boss rounds.
+   */
+  private updateFinalBoss(participants: InternalPlayer[]) {
+    if (!this.hasMod(GameMod.THE_FINAL_BOSS)) return null;
+    if (!this.finalBoss) {
+      const count = Math.min(
+        GAME_DEFAULTS.FINAL_BOSS_CHALLENGERS,
+        Math.max(0, participants.length - 1),
+        this.settings.maxRounds,
+      );
+      const startRound = this.settings.maxRounds - count + 1;
+      if (count === 0 || this.currentRound < startRound) return null;
+      const ranked = shuffle([...participants]).sort((a, b) => b.score - a.score);
+      this.finalBoss = {
+        bossId: ranked[0].id,
+        challengerIds: ranked.slice(1, 1 + count).map((p) => p.id),
+        startRound,
+      };
+    }
+    const boss = this.players.get(this.finalBoss.bossId);
+    if (!boss || boss.status !== PlayerStatus.CONNECTED || boss.isEliminated) return null;
+    return this.finalBoss;
+  }
+
+  /** The Final Boss: the challenger picks this round's black card. */
+  choosePrompt(playerId: string, blackCardId: string): GameEvent[] {
+    if (this.phase !== GamePhase.PROMPT_CHOICE || playerId !== this.promptChooserId) return [];
+    const chosen = this.promptOptions?.find((c) => c.id === blackCardId);
+    if (!chosen) return [];
+    return this.settlePromptChoice(chosen);
+  }
+
+  /** The challenger ran out of time: the first option is used. */
+  autoChoosePrompt(): GameEvent[] {
+    if (this.phase !== GamePhase.PROMPT_CHOICE || !this.promptOptions?.length) return [];
+    return this.settlePromptChoice(this.promptOptions[0]);
+  }
+
+  private settlePromptChoice(chosen: BlackCard): GameEvent[] {
+    for (const c of this.promptOptions ?? []) {
+      if (c.id !== chosen.id) this.cardPool.discardBlackCard(c);
+    }
+    this.promptOptions = null;
+    this.promptChooserId = null;
+    this.currentBlackCard = chosen;
+    return this.beginSubmission([]);
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1153,6 +1301,7 @@ export class GameRoom {
       ...(answer.overrides.length > 0 ? { wildOverrides: answer.overrides } : {}),
     });
     this.submissions.set(playerId, makeSubmission(first));
+    this.submittedAt.set(playerId, ++this.submissionCounter);
     if (second) this.secondAnswers.set(playerId, makeSubmission(second));
 
     const expectedSubmissions = this.getParticipatingPlayers().filter(
@@ -1380,36 +1529,17 @@ export class GameRoom {
   // ═══════════════════════════════════════════════════════════════════════════
 
   /**
-   * Optional judge action for Last Man Standing / The Traitor: marks the worst
-   * answer of the round.
-   */
-  judgeMarkWorst(submissionId: string): GameEvent[] {
-    if (
-      this.phase !== GamePhase.DELIBERATION &&
-      this.phase !== GamePhase.VERDICT_AND_VETO
-    ) {
-      return [];
-    }
-    const sub = this.findSubmission(submissionId);
-    if (!sub) return [];
-    this.worstSubmissionId = submissionId;
-    return [];
-  }
-
-  /**
-   * Judge picks the winning submission.
+   * Judge picks the winning submission. With Unhinged Debate on, the pick is
+   * contested first (DEBATE); otherwise it goes straight to the verdict.
    */
   judgePickWinner(
     submissionId: string,
     secondPlaceSubmissionId?: string,
     autoResolve?: boolean,
   ): GameEvent[] {
-    if (
-      this.phase !== GamePhase.DELIBERATION &&
-      this.phase !== GamePhase.VERDICT_AND_VETO
-    ) {
-      return [];
-    }
+    if (this.phase !== GamePhase.DELIBERATION) return [];
+    // A power-up is still waiting out its NOPE! window (e.g. a Steal, D4).
+    if (this.pendingReaction) return [];
 
     const winningSub = this.findSubmission(submissionId);
     if (!winningSub) return [];
@@ -1427,18 +1557,40 @@ export class GameRoom {
       this.judgeSecondPickId = otherSub ? otherSub.submissionId : null;
     }
 
+    // Unhinged Debate (D12): everyone else gets to argue against the pick.
+    if (this.hasMod(GameMod.UNHINGED_DEBATE) && !this.debated) {
+      this.debateSubmissionId = submissionId;
+      this.phase = GamePhase.DEBATE;
+      return [{ target: 'all', event: 'DEBATE_STARTED', payload: { submissionId } }];
+    }
+
+    return this.proceedToVerdict(winningSub, autoResolve);
+  }
+
+  /**
+   * Unhinged Debate (D12): after the debate the judge keeps their pick (null)
+   * or switches to another answer. Called with null when time runs out.
+   */
+  debateVerdict(submissionId: string | null): GameEvent[] {
+    if (this.phase !== GamePhase.DEBATE || this.pendingReaction) return [];
+    const original = this.debateSubmissionId!;
+    const finalId = submissionId && this.findSubmission(submissionId) ? submissionId : original;
+    this.debated = true;
+    this.debateSubmissionId = null;
+    this.phase = GamePhase.DELIBERATION;
+    return this.judgePickWinner(finalId);
+  }
+
+  /**
+   * Opens the verdict window, or resolves straight away. With Power-Ups on
+   * there's ALWAYS a short objection pause (D5), so the pause can't reveal
+   * that someone holds a Reverse Card. People's Court gets its vote window.
+   */
+  private proceedToVerdict(winningSub: Submission, autoResolve?: boolean): GameEvent[] {
     this.phase = GamePhase.VERDICT_AND_VETO;
-
     const events: GameEvent[] = [];
-
-    const hasReverseCard =
-      this.hasMod(GameMod.POWERUPS) &&
-      Array.from(this.players.values()).some((p) =>
-        p.powerUps.some((pu) => pu.type === PowerUpType.REVERSE_CARD),
-      );
-
     const shouldAutoResolve =
-      autoResolve ?? (!this.hasMod(GameMod.PEOPLES_COURT) && !hasReverseCard);
+      autoResolve ?? (!this.hasMod(GameMod.PEOPLES_COURT) && !this.hasMod(GameMod.POWERUPS));
 
     if (!shouldAutoResolve) {
       if (this.hasMod(GameMod.PEOPLES_COURT)) {
@@ -1468,6 +1620,21 @@ export class GameRoom {
   }
 
   /**
+   * The Traitor (D9): during deliberation, non-judge players may accuse
+   * someone of being the Traitor. You can change your accusation.
+   */
+  accuse(accuserId: string, accusedId: string): GameEvent[] {
+    if (!this.hasMod(GameMod.THE_TRAITOR) || this.phase !== GamePhase.DELIBERATION) return [];
+    const isCandidate = (id: string) => {
+      const p = this.players.get(id);
+      return Boolean(p && !p.isEliminated && p.status === PlayerStatus.CONNECTED && id !== this.currentJudgeId);
+    };
+    if (accuserId === accusedId || !isCandidate(accuserId) || !isCandidate(accusedId)) return [];
+    this.accusations.set(accuserId, accusedId);
+    return [];
+  }
+
+  /**
    * Whether non-judge players may force a random verdict (TRIGGER_AFK_ACTION).
    * Allowed only once the judge is clearly stalling: either they've dropped
    * out, or the grace period since the cards were revealed has passed.
@@ -1486,7 +1653,7 @@ export class GameRoom {
    * table resolved an AFK judge). Respects Defense Attorney finalists.
    */
   judgeAutoPick(): GameEvent[] {
-    if (this.phase !== GamePhase.DELIBERATION) return [];
+    if (this.phase !== GamePhase.DELIBERATION || this.pendingReaction) return [];
     const pool = this.defenseFinalistIds
       ? [...this.defenseFinalistIds]
       : this.allSubmissions().map((s) => s.submissionId);
@@ -1534,40 +1701,33 @@ export class GameRoom {
   }
 
   /**
-   * Processes a People's Court veto vote.
-   * Note: THE_HECKLER Character Card counts as 2 votes!
+   * Processes a People's Court veto vote. Only active non-judge players vote,
+   * once each. The vote closes early when the outcome is already decided.
+   * THE_HECKLER Character Card counts as 2 votes.
    */
   castVetoVote(playerId: string, voteToOverrule: boolean): GameEvent[] {
-    if (this.phase !== GamePhase.VERDICT_AND_VETO) return [];
-    if (playerId === this.currentJudgeId) return [];
-    if (this.vetoVotes.has(playerId)) return [];
+    if (this.phase !== GamePhase.VERDICT_AND_VETO || !this.hasMod(GameMod.PEOPLES_COURT)) return [];
+    if (!this.vetoWindow || this.vetoVotes.has(playerId)) return [];
+    const eligible = this.getParticipatingPlayers().filter((p) => p.id !== this.currentJudgeId);
+    if (!eligible.some((p) => p.id === playerId)) return [];
 
     this.vetoVotes.set(playerId, voteToOverrule);
+
+    const allVoted = eligible.every((p) => this.vetoVotes.has(p.id));
+    if ((this.weightedVetoCount() >= this.vetoWindow.requiredVotes || allVoted) && !this.pendingReaction) {
+      return this.resolveVerdict();
+    }
     return [];
   }
 
-  /**
-   * Applies the Reverse Card effect (swaps 1st and 2nd place).
-   */
-  applyReverseCard(activatingPlayerId: string): GameEvent[] {
-    if (this.phase !== GamePhase.VERDICT_AND_VETO) return [];
-
-    this.reverseCardActive = true;
-
-    const def = POWERUP_REGISTRY[PowerUpType.REVERSE_CARD];
-    return [
-      {
-        target: 'all',
-        event: 'POWERUP_TRIGGERED',
-        payload: {
-          powerUpId: uid('pu_rev'),
-          powerUpType: PowerUpType.REVERSE_CARD,
-          activatedByPlayerId: activatingPlayerId,
-          animationCue: def.animationCue,
-          audioCue: def.audioCue,
-        } satisfies PowerUpTriggeredPayload,
-      },
-    ];
+  private weightedVetoCount(): number {
+    let count = 0;
+    for (const [pid, voted] of this.vetoVotes) {
+      if (!voted) continue;
+      const p = this.players.get(pid);
+      count += p?.activeCharacterCard?.type === CharacterCardType.THE_HECKLER ? 2 : 1;
+    }
+    return count;
   }
 
   /**
@@ -1580,14 +1740,7 @@ export class GameRoom {
 
     // ── People's Court veto check ────────────────────────────────────────
     if (this.hasMod(GameMod.PEOPLES_COURT) && this.vetoVotes.size > 0) {
-      let vetoCount = 0;
-      for (const [pid, voted] of this.vetoVotes) {
-        if (!voted) continue;
-        const p = this.players.get(pid);
-        const weight =
-          p?.activeCharacterCard?.type === CharacterCardType.THE_HECKLER ? 2 : 1;
-        vetoCount += weight;
-      }
+      const vetoCount = this.weightedVetoCount();
 
       const nonJudgePlayers = this.getParticipatingPlayers().filter(
         (p) => p.id !== this.currentJudgeId,
@@ -1649,6 +1802,7 @@ export class GameRoom {
 
     winner.score += pointsAwarded;
     winner.consecutiveLosses = 0;
+    winner.winStreak++;
 
     // ── Double Down penalty: doubled down and neither answer won → −1 ────
     for (const sub of this.submissions.values()) {
@@ -1672,34 +1826,44 @@ export class GameRoom {
       }
     }
 
-    // ── Last Man Standing strike assignment ──────────────────────────────
-    if (this.hasMod(GameMod.LAST_MAN_STANDING) && this.worstSubmissionId) {
-      const worstSub = this.findSubmission(this.worstSubmissionId);
-      if (worstSub && worstSub.playerId !== winningSub.playerId) {
-        const worstPlayer = this.players.get(worstSub.playerId);
-        if (worstPlayer) {
-          worstPlayer.strikes += 1;
-          if (worstPlayer.strikes >= GAME_DEFAULTS.LAST_MAN_STANDING_MAX_STRIKES) {
-            worstPlayer.isEliminated = true;
-            worstPlayer.status = PlayerStatus.SPECTATING;
-          }
-        }
+    // ── The Traitor (D9): caught by majority accusation, or gets away ─────
+    let traitorResult: RoundEndPayload['traitor'];
+    if (this.hasMod(GameMod.THE_TRAITOR) && this.traitorId) {
+      const traitor = this.players.get(this.traitorId);
+      if (traitor) {
+        const accusers = this.getParticipatingPlayers().filter(
+          (p) => p.id !== this.currentJudgeId && p.id !== this.traitorId,
+        );
+        const votes = accusers.filter((p) => this.accusations.get(p.id) === this.traitorId).length;
+        const caught = accusers.length > 0 && votes * 2 > accusers.length;
+        traitor.score = caught ? Math.max(0, traitor.score - 1) : traitor.score + 1;
+        traitorResult = { playerId: traitor.id, playerName: traitor.name, caught, votes };
       }
     }
 
-    // ── The Traitor bonus point ──────────────────────────────────────────
-    if (this.hasMod(GameMod.THE_TRAITOR) && this.traitorId) {
-      const traitor = this.players.get(this.traitorId);
-      const traitorWonRound = winningSub.playerId === this.traitorId;
-      const judgePickedWorst =
-        this.worstSubmissionId !== null &&
-        this.worstSubmissionId === winningSub.submissionId;
-      const traitorMarkedWorst =
-        this.worstSubmissionId !== null &&
-        this.findSubmission(this.worstSubmissionId)?.playerId === this.traitorId;
-
-      if (traitor && !traitorWonRound && (judgePickedWorst || traitorMarkedWorst)) {
-        traitor.score += 1;
+    // ── Last Man Standing (D10): the game strikes the lowest-ranked player
+    //    who wasn't judging. Ties go to whoever played latest. ─────────────
+    let strikeResult: RoundEndPayload['strike'];
+    if (this.hasMod(GameMod.LAST_MAN_STANDING)) {
+      const pool = this.getParticipatingPlayers().filter((p) => p.id !== this.currentJudgeId);
+      if (pool.length > 1) {
+        const lowest = Math.min(...pool.map((p) => p.score));
+        const latest = (p: InternalPlayer) => this.submittedAt.get(p.id) ?? Number.MAX_SAFE_INTEGER;
+        const struck = pool
+          .filter((p) => p.score === lowest)
+          .sort((a, b) => latest(b) - latest(a))[0];
+        struck.strikes += 1;
+        const eliminated = struck.strikes >= GAME_DEFAULTS.LAST_MAN_STANDING_MAX_STRIKES;
+        if (eliminated) {
+          struck.isEliminated = true;
+          struck.status = PlayerStatus.SPECTATING;
+        }
+        strikeResult = {
+          playerId: struck.id,
+          playerName: struck.name,
+          strikes: struck.strikes,
+          eliminated,
+        };
       }
     }
 
@@ -1709,6 +1873,7 @@ export class GameRoom {
       if (p.id === winningSub.playerId) continue;
 
       p.consecutiveLosses++;
+      p.winStreak = 0;
 
       if (
         this.hasMod(GameMod.SURVIVAL_MODE) &&
@@ -1738,6 +1903,8 @@ export class GameRoom {
     });
 
     const roundEndPayload: RoundEndPayload = {
+      ...(traitorResult ? { traitor: traitorResult } : {}),
+      ...(strikeResult ? { strike: strikeResult } : {}),
       winnerPlayerId: winner.id,
       winnerName: winner.name,
       winningSubmission: winningSub,
@@ -1759,6 +1926,11 @@ export class GameRoom {
   /** Leaves the ROUND_RESULTS pause: starts the next round, or ends the game. */
   advanceFromResults(): GameEvent[] {
     if (this.phase !== GamePhase.ROUND_RESULTS) return [];
+    // "First to X points" (D3): someone got there, so the game ends now.
+    const target = this.settings.pointsToWin ?? 0;
+    if (target > 0 && Array.from(this.players.values()).some((p) => p.score >= target)) {
+      return this.endGame();
+    }
     return this.startNextRound();
   }
 
@@ -1799,7 +1971,12 @@ export class GameRoom {
   // ═══════════════════════════════════════════════════════════════════════════
 
   /**
-   * Attempts to activate a power-up from a player's inventory.
+   * A player plays a power-up from their tray. Self-only cards take effect at
+   * once. Cards that hit someone else wait out a NOPE! window first (D4/D8):
+   * TARGETED cards (Steal, Hand Shackle, Cone of Shame) privately warn the
+   * target, who gets 5 s to NOPE! them; PUBLIC cards (Nuclear Option, EMP,
+   * Hand Knockout, Reverse, Rhyme Time) can be NOPE'd by anyone else. The
+   * socket layer calls resolvePendingReaction() when the window closes.
    */
   activatePowerUp(
     playerId: string,
@@ -1807,17 +1984,17 @@ export class GameRoom {
     targetPlayerId?: string,
   ): GameEvent[] {
     if (!this.hasMod(GameMod.POWERUPS)) return [];
+    if (this.pendingReaction) return []; // one at a time
 
     const player = this.players.get(playerId);
     if (!player || player.isEliminated) return [];
-
-    // EMP jams everyone except Tinfoil Hat wearers (GDD §4.2).
-    if (this.empRoundsRemaining > 0 && player.tinfoilHatRoundsLeft <= 0) return [];
+    if (!this.canUsePowerUps(player)) return [];
 
     const puIndex = player.powerUps.findIndex((pu) => pu.id === powerUpId);
     if (puIndex === -1) return [];
     const puCard = player.powerUps[puIndex];
     const puDef = POWERUP_REGISTRY[puCard.type];
+    if (puCard.type === PowerUpType.NOPE) return []; // answered with playNope()
 
     if (!this.isValidPowerUpTiming(puDef.timing)) return [];
     if (!this.isValidPowerUpTarget(puCard.type, playerId, targetPlayerId)) return [];
@@ -1825,20 +2002,160 @@ export class GameRoom {
     // Remove from inventory
     player.powerUps.splice(puIndex, 1);
 
+    if (puDef.reaction === 'NONE') {
+      return this.applyPowerUp(puCard, playerId, targetPlayerId);
+    }
+
+    this.pendingReaction = {
+      id: uid('react'),
+      card: puCard,
+      playerId,
+      targetPlayerId,
+      kind: puDef.reaction,
+      nopes: [],
+      endsAt: Date.now() + GAME_DEFAULTS.REACTION_WINDOW_SECONDS * 1000,
+    };
+    return [
+      ...this.reactionCues(),
+      { target: playerId, event: 'HAND_UPDATE', payload: this.buildHandUpdate(player) },
+    ];
+  }
+
+  /** EMP jams everyone except Tinfoil Hat wearers (GDD §4.2). */
+  private canUsePowerUps(player: InternalPlayer): boolean {
+    return this.empRoundsRemaining === 0 || player.tinfoilHatRoundsLeft > 0;
+  }
+
+  /**
+   * Who may NOPE! the pending card right now. Nobody can NOPE! the last card
+   * they played themselves. TARGETED: the target answers the card, then the
+   * player can answer the target's NOPE!, and so on. PUBLIC: anyone else.
+   */
+  private mayNope(playerId: string): boolean {
+    const r = this.pendingReaction;
+    if (!r) return false;
+    const last = r.nopes.length > 0 ? r.nopes[r.nopes.length - 1].playerId : r.playerId;
+    if (playerId === last) return false;
+    const p = this.players.get(playerId);
+    if (!p || p.isEliminated || p.status === PlayerStatus.DISCONNECTED) return false;
+    if (r.kind === 'TARGETED') {
+      return r.nopes.length % 2 === 0 ? playerId === r.targetPlayerId : playerId === r.playerId;
+    }
+    return true;
+  }
+
+  /** Plays a NOPE! on the open reaction window (D8). Restarts the 5 s window. */
+  playNope(playerId: string, reactionId: string): GameEvent[] {
+    const r = this.pendingReaction;
+    if (!r || r.id !== reactionId || !this.mayNope(playerId)) return [];
+    const player = this.players.get(playerId)!;
+    if (!this.canUsePowerUps(player)) return [];
+    const idx = player.powerUps.findIndex((pu) => pu.type === PowerUpType.NOPE);
+    if (idx === -1) return [];
+    const [nope] = player.powerUps.splice(idx, 1);
+    r.nopes.push({ playerId, cardId: nope.id });
+    r.endsAt = Date.now() + GAME_DEFAULTS.REACTION_WINDOW_SECONDS * 1000;
+    return [
+      ...this.reactionCues(),
+      { target: playerId, event: 'HAND_UPDATE', payload: this.buildHandUpdate(player) },
+    ];
+  }
+
+  /**
+   * The NOPE! window closed: an odd number of NOPE!s cancels the card (it's
+   * spent either way); otherwise it takes effect. If the game moved on so the
+   * card can no longer apply, it's returned to the player.
+   */
+  resolvePendingReaction(): GameEvent[] {
+    const r = this.pendingReaction;
+    if (!r) return [];
+    this.pendingReaction = null;
+    const viewers = this.reactionViewers(r);
+
+    if (r.nopes.length % 2 === 1) {
+      return viewers.map((id) => ({
+        target: id,
+        event: 'POWERUP_CANCELLED',
+        payload: { powerUpType: r.card.type },
+      }));
+    }
+
+    const def = POWERUP_REGISTRY[r.card.type];
+    const stillValid =
+      this.isValidPowerUpTiming(def.timing) &&
+      this.isValidPowerUpTarget(r.card.type, r.playerId, r.targetPlayerId);
+    const player = this.players.get(r.playerId);
+    if (!stillValid || !player) {
+      if (player && player.powerUps.length < GAME_DEFAULTS.MAX_POWERUPS) player.powerUps.push(r.card);
+      return player
+        ? [{ target: player.id, event: 'HAND_UPDATE', payload: this.buildHandUpdate(player) }]
+        : [];
+    }
+    return this.applyPowerUp(r.card, r.playerId, r.targetPlayerId);
+  }
+
+  /** Who is told about a pending card: TARGETED → target and player; PUBLIC → everyone. */
+  private reactionViewers(r: PendingReaction): string[] {
+    if (r.kind === 'TARGETED') return [r.playerId, r.targetPlayerId!];
+    return Array.from(this.players.keys());
+  }
+
+  /** What `playerId` may see of the pending card (never who played it). */
+  reactionViewFor(playerId: string): ReactionView | null {
+    const r = this.pendingReaction;
+    if (!r || !this.reactionViewers(r).includes(playerId)) return null;
+    const role =
+      playerId === r.playerId ? 'PLAYER' : playerId === r.targetPlayerId ? 'TARGET' : 'WITNESS';
+    const holder = this.players.get(playerId);
+    const holdsNope = Boolean(holder?.powerUps.some((pu) => pu.type === PowerUpType.NOPE));
+    return {
+      id: r.id,
+      powerUpType: r.card.type,
+      role,
+      endsAt: r.endsAt,
+      cancelled: r.nopes.length % 2 === 1,
+      canNope: holdsNope && this.mayNope(playerId) && Boolean(holder && this.canUsePowerUps(holder)),
+    };
+  }
+
+  /** REACTION_WINDOW cues for everyone allowed to see the pending card. */
+  private reactionCues(): GameEvent[] {
+    const r = this.pendingReaction;
+    if (!r) return [];
+    return this.reactionViewers(r).map((id) => ({
+      target: id,
+      event: 'REACTION_WINDOW',
+      payload: this.reactionViewFor(id),
+    }));
+  }
+
+  /** Applies a power-up's effect and announces it. */
+  private applyPowerUp(puCard: PowerUpCard, playerId: string, targetPlayerId?: string): GameEvent[] {
+    const player = this.players.get(playerId)!;
+    const puDef = POWERUP_REGISTRY[puCard.type];
     const events: GameEvent[] = [];
 
-    events.push({
-      target: 'all',
-      event: 'POWERUP_TRIGGERED',
-      payload: {
-        powerUpId: puCard.id,
-        powerUpType: puCard.type,
-        activatedByPlayerId: playerId,
-        targetPlayerId,
-        animationCue: puDef.animationCue,
-        audioCue: puDef.audioCue,
-      } satisfies PowerUpTriggeredPayload,
-    });
+    // Announce it. Targeted cards are anonymous (D4); Steal and X-Ray stay
+    // between the people involved; the Cone of Shame is public on purpose.
+    const announcement = {
+      powerUpId: puCard.id,
+      powerUpType: puCard.type,
+      ...(puDef.reaction === 'TARGETED' ? {} : { activatedByPlayerId: playerId }),
+      targetPlayerId,
+      animationCue: puDef.animationCue,
+      audioCue: puDef.audioCue,
+    } satisfies PowerUpTriggeredPayload;
+    const secretTo =
+      puCard.type === PowerUpType.STEAL_YOUR_ANSWER || puCard.type === PowerUpType.HAND_SHACKLE
+        ? [playerId, targetPlayerId!]
+        : puCard.type === PowerUpType.XRAY_SPECS
+          ? [playerId]
+          : null;
+    if (secretTo) {
+      for (const id of secretTo) events.push({ target: id, event: 'POWERUP_TRIGGERED', payload: announcement });
+    } else {
+      events.push({ target: 'all', event: 'POWERUP_TRIGGERED', payload: announcement });
+    }
 
     switch (puCard.type) {
       case PowerUpType.DOUBLE_DOWN: {
@@ -1884,7 +2201,7 @@ export class GameRoom {
       case PowerUpType.CARD_MULLIGAN: {
         this.discardWhiteChoice(player);
         this.cardPool.discardWhiteCards(player.hand);
-        player.hand = this.cardPool.drawWhiteCards(player.handSize);
+        player.hand = this.cardPool.drawWhiteCards(this.effectiveHandSize(player));
         break;
       }
 
@@ -1913,7 +2230,7 @@ export class GameRoom {
           if (p.id === this.currentJudgeId || p.isEliminated) continue;
           this.discardWhiteChoice(p);
           this.cardPool.discardWhiteCards(p.hand);
-          p.hand = this.cardPool.drawWhiteCards(p.handSize);
+          p.hand = this.cardPool.drawWhiteCards(this.effectiveHandSize(p));
           if (p.id !== playerId) {
             events.push({
               target: p.id,
@@ -1940,21 +2257,20 @@ export class GameRoom {
           break; // Blocked by immunity: the card is spent, nothing happens.
         }
 
-        // Swap the face-down answers. Each player keeps their own Double Down
-        // stake, and both get fresh submission IDs so the swap can't be traced.
+        // Swap who owns the two face-down answers. Each answer keeps its ID
+        // and its place in the reveal, so even after the cards are shown the
+        // judge sees nothing move. Each player keeps their own Double Down stake.
         const thiefSub = this.submissions.get(playerId)!;
         const victimSub = this.submissions.get(target.id)!;
         this.submissions.set(playerId, {
-          ...thiefSub,
-          submissionId: uid('sub'),
-          whiteCards: victimSub.whiteCards,
-          wildOverrides: victimSub.wildOverrides,
+          ...victimSub,
+          playerId,
+          isDoubleDown: thiefSub.isDoubleDown,
         });
         this.submissions.set(target.id, {
-          ...victimSub,
-          submissionId: uid('sub'),
-          whiteCards: thiefSub.whiteCards,
-          wildOverrides: thiefSub.wildOverrides,
+          ...thiefSub,
+          playerId: target.id,
+          isDoubleDown: victimSub.isDoubleDown,
         });
         break;
       }
@@ -1993,21 +2309,24 @@ export class GameRoom {
       }
 
       case PowerUpType.HAND_SHACKLE: {
+        // D6: one card fewer for the next 2 rounds, then the hand comes back.
         const target = this.players.get(targetPlayerId!)!;
         if (target.tinfoilHatRoundsLeft > 0) break;
-        target.handSize = Math.max(GAME_DEFAULTS.MIN_HAND_SIZE, target.handSize - 1);
+        target.handShackleUntilRound = this.currentRound + GAME_DEFAULTS.HAND_SHACKLE_ROUNDS;
         break;
       }
 
       case PowerUpType.CONE_OF_SHAME: {
+        // D7: the cone (shown to everyone) until the end of next round, and −1 point.
         const target = this.players.get(targetPlayerId!)!;
         if (target.tinfoilHatRoundsLeft > 0) break;
+        target.coneRoundsLeft = GAME_DEFAULTS.CONE_OF_SHAME_ROUNDS;
         target.score = Math.max(0, target.score - 1);
         break;
       }
 
       case PowerUpType.NOPE:
-        // Not implemented yet and never dealt (see DISABLED_POWERUPS).
+        // Played with playNope(), never activated directly.
         break;
     }
 
@@ -2214,8 +2533,20 @@ export class GameRoom {
   }
 
   private isValidPowerUpTiming(timing: string): boolean {
-    if (timing === 'ANY' || timing === 'INSTANT' || timing === 'PASSIVE') return true;
+    const inRound: GamePhase[] = [
+      GamePhase.PROMPT_CHOICE,
+      GamePhase.SUBMISSION,
+      GamePhase.INTERCEPTION,
+      GamePhase.DELIBERATION,
+      GamePhase.DEBATE,
+      GamePhase.VERDICT_AND_VETO,
+    ];
+    if (timing === 'ANY' || timing === 'INSTANT' || timing === 'PASSIVE') {
+      return inRound.includes(this.phase);
+    }
     const phaseTimingMap: Record<string, GamePhase[]> = {
+      // D4: Steal can be played any time before the judge picks a winner.
+      BEFORE_VERDICT: [GamePhase.SUBMISSION, GamePhase.INTERCEPTION, GamePhase.DELIBERATION],
       ROUND_INIT: [GamePhase.ROUND_INIT, GamePhase.PROMPT_REVEAL, GamePhase.SUBMISSION],
       SUBMISSION: [GamePhase.SUBMISSION],
       INTERCEPTION: [GamePhase.INTERCEPTION],
@@ -2226,8 +2557,15 @@ export class GameRoom {
   }
 
   /** Replenishes white cards to `handSize` and rolls communal power-up pull if needed. */
+  /** Hand size this round: one smaller while Hand Shackled (D6), never below the minimum. */
+  effectiveHandSize(player: InternalPlayer): number {
+    return player.handShackleUntilRound > 0 && this.currentRound <= player.handShackleUntilRound
+      ? Math.max(GAME_DEFAULTS.MIN_HAND_SIZE, player.handSize - 1)
+      : player.handSize;
+  }
+
   private replenishHand(player: InternalPlayer, events: GameEvent[]): void {
-    const deficit = player.handSize - player.hand.length;
+    const deficit = this.effectiveHandSize(player) - player.hand.length;
     if (deficit > 0) {
       const newCards = this.cardPool.drawWhiteCards(deficit);
       player.hand.push(...newCards);
@@ -2257,7 +2595,39 @@ export class GameRoom {
   buildSnapshot(playerId: string, now: number = Date.now()): GameStateSnapshot {
     const me = this.players.get(playerId);
     if (!me) throw new Error(`No player ${playerId} in room ${this.roomCode}`);
+    const inRound = this.phase !== GamePhase.LOBBY && this.phase !== GamePhase.GAME_OVER;
+    return {
+      ...this.buildPublicView(now),
+      reaction: this.reactionViewFor(me.id),
+      you: {
+        playerId: me.id,
+        isHost: me.isHost,
+        isJudge: inRound && me.id === this.currentJudgeId,
+        isSpectating: me.status === PlayerStatus.SPECTATING || me.isEliminated,
+        hasSubmitted: this.submissions.has(me.id),
+        accusedPlayerId: this.accusations.get(me.id) ?? null,
+        hand: this.buildHandUpdate(me),
+      },
+    };
+  }
 
+  /**
+   * TV / host screen (M8): the public table. Public NOPE! windows are shown;
+   * targeted ones (e.g. a secret Steal) are not.
+   */
+  buildTableSnapshot(now: number = Date.now()): TableSnapshot {
+    const r = this.pendingReaction;
+    return {
+      ...this.buildPublicView(now),
+      reaction:
+        r && r.kind === 'PUBLIC'
+          ? { powerUpType: r.card.type, endsAt: r.endsAt, cancelled: r.nopes.length % 2 === 1 }
+          : null,
+    };
+  }
+
+  /** Everything any player may see (shared by player and table snapshots). */
+  private buildPublicView(now: number): Omit<GameStateSnapshot, 'you' | 'reaction'> {
     const revealPhases: GamePhase[] = [
       GamePhase.DELIBERATION,
       GamePhase.VERDICT_AND_VETO,
@@ -2300,15 +2670,19 @@ export class GameRoom {
           ? { ...this.vetoWindow, votesCast: this.vetoVotes.size }
           : null,
       lastRoundResult: this.phase === GamePhase.ROUND_RESULTS ? this.lastRoundResult : null,
+      rhymeTimeActive: inRound && this.rhymeTimeActive,
+      promptChoice:
+        this.phase === GamePhase.PROMPT_CHOICE && this.promptOptions && this.promptChooserId
+          ? { chooserId: this.promptChooserId, options: this.promptOptions }
+          : null,
+      finalBoss: this.finalBoss
+        ? { bossId: this.finalBoss.bossId, challengerIds: [...this.finalBoss.challengerIds] }
+        : null,
+      debate:
+        this.phase === GamePhase.DEBATE && this.debateSubmissionId
+          ? { submissionId: this.debateSubmissionId }
+          : null,
       finalScores: this.phase === GamePhase.GAME_OVER ? this.finalScores : null,
-      you: {
-        playerId: me.id,
-        isHost: me.isHost,
-        isJudge: inRound && me.id === this.currentJudgeId,
-        isSpectating: me.status === PlayerStatus.SPECTATING || me.isEliminated,
-        hasSubmitted: this.submissions.has(me.id),
-        hand: this.buildHandUpdate(me),
-      },
     };
   }
 
@@ -2322,9 +2696,11 @@ export class GameRoom {
       isHost: p.isHost,
       isJudge: p.isJudge ?? false,
       consecutiveLosses: p.consecutiveLosses,
-      handSize: p.handSize,
+      handSize: this.effectiveHandSize(p),
       strikes: p.strikes,
       isEliminated: p.isEliminated,
+      hasCone: p.coneRoundsLeft > 0,
+      winStreak: p.winStreak,
       activeCharacterCard:
         p.activeCharacterCard && !p.activeCharacterCard.isSecret
           ? p.activeCharacterCard

@@ -51,7 +51,12 @@ You do steps 1–3 once. After that, every push to `main` redeploys both automat
 | Render | `CLIENT_URL` | Your Vercel address(es), comma-separated |
 | Render | `DATABASE_URL` | `file:./prod.db` (set by `render.yaml`; it's rebuilt on every boot) |
 | Render | `NODE_ENV` | `production` (set by `render.yaml`) |
+| Render | `CLIENT_IP_HEADER` | `true-client-ip` (set by `render.yaml`). Render sits behind Cloudflare, which puts the visitor's real IP in this header; the per-IP limits need it. |
+| Render | `ROOMS_PER_IP_PER_10_MIN` | Optional. Defaults to 15 |
+| Render | `CONNECTIONS_PER_IP` | Optional. Defaults to 60; raise it for a big event on one Wi-Fi network |
 | Vercel | `NEXT_PUBLIC_WS_URL` | Your Render address |
+
+> **The live `ras-game-server` was created directly, not from the blueprint**, so changes to `render.yaml` don't reach it by themselves. Add `CLIENT_IP_HEADER` = `true-client-ip` by hand under **Environment**. Without it, every player looks like the same Cloudflare address, and the per-IP limits would lump strangers together.
 
 ## Why the database is rebuilt on every boot
 Render's free disk is wiped whenever the server restarts. That's fine for now: the database only holds the official decks, which the server recreates on boot (`ensureOfficialDecks`), and custom deck editing is off in production. ROADMAP M2 moves to Postgres on Neon before anything players create needs to be kept.

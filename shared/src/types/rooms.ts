@@ -35,6 +35,8 @@ export interface RoomSettings {
    * Host toggle, set before the game starts. Defaults to true.
    */
   sideDeckCostsPoint?: boolean;
+  /** "First to X points": 0 or unset = off; the round limit still applies. */
+  pointsToWin?: number;
   selectedDeckIds: string[];
   visibility: RoomVisibility;
   /** Required to join a private room. */

@@ -8,7 +8,7 @@
 // throws a hard printed shadow.
 // =============================================================================
 
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 
 const BLANK = /_{3,}/g;
 
@@ -67,21 +67,43 @@ interface BlackCardProps {
   answers?: string[];
   /** Play the landing animation (once per round). */
   slam?: boolean;
-  size?: 'lg' | 'md';
+  /** Holographic foil: the winner is on a streak. */
+  foil?: boolean;
+  /** xl is for the TV screen, read from across the room. */
+  size?: 'xl' | 'lg' | 'md';
   children?: ReactNode;
 }
 
-export function BlackCard({ id, text, pickCount, answers, slam, size = 'lg', children }: BlackCardProps) {
+export function BlackCard({
+  id,
+  text,
+  pickCount,
+  answers,
+  slam,
+  foil,
+  size = 'lg',
+  children,
+}: BlackCardProps) {
   const tilt = tiltFor(id, 1.6);
   return (
     <div
       className={`card-shadow relative flex flex-col justify-between rounded-2xl bg-ink text-paper ${
-        size === 'lg' ? 'min-h-56 w-full max-w-md p-6 sm:min-h-64 sm:p-7' : 'min-h-44 w-full max-w-sm p-5'
-      } ${slam ? 'slam' : ''}`}
+        size === 'xl'
+          ? 'min-h-80 w-full max-w-3xl p-8 sm:p-10'
+          : size === 'lg'
+            ? 'min-h-56 w-full max-w-md p-6 sm:min-h-64 sm:p-7'
+            : 'min-h-44 w-full max-w-sm p-5'
+      } ${slam ? 'slam' : ''} ${foil ? 'foil' : ''}`}
       style={{ transform: `rotate(${tilt}deg)`, '--tilt': `${tilt}deg` } as CSSProperties}
     >
       <p
-        className={`font-bold leading-snug ${size === 'lg' ? 'text-2xl sm:text-[1.7rem]' : 'text-xl'}`}
+        className={`font-bold leading-snug ${
+          size === 'xl'
+            ? 'text-3xl sm:text-[2.6rem]'
+            : size === 'lg'
+              ? 'text-2xl sm:text-[1.7rem]'
+              : 'text-xl'
+        }`}
       >
         <PromptText text={text} answers={answers} />
       </p>
@@ -93,9 +115,27 @@ export function BlackCard({ id, text, pickCount, answers, slam, size = 'lg', chi
           </span>
         )}
       </div>
+      {slam && <span aria-hidden className="dust-ring" />}
       {children}
     </div>
   );
+}
+
+const reducedMotion = () =>
+  typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+/** 2.5D: the card leans toward the pointer (or finger) while you hover or press it. */
+function lean(e: ReactPointerEvent<HTMLElement>) {
+  if (reducedMotion()) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  const px = (e.clientX - r.left) / r.width - 0.5;
+  const py = (e.clientY - r.top) / r.height - 0.5;
+  e.currentTarget.style.setProperty('--ry', `${(px * 16).toFixed(1)}deg`);
+  e.currentTarget.style.setProperty('--rx', `${(-py * 16).toFixed(1)}deg`);
+}
+function unlean(e: ReactPointerEvent<HTMLElement>) {
+  e.currentTarget.style.removeProperty('--rx');
+  e.currentTarget.style.removeProperty('--ry');
 }
 
 interface WhiteCardProps {
@@ -127,7 +167,9 @@ export function WhiteCard({
   const lifted = selected ? 'translateY(-14px)' : '';
   const body = (
     <>
-      <span className={`block text-left font-bold leading-snug ${size === 'md' ? 'text-lg' : 'text-base'}`}>
+      <span
+        className={`block text-left font-bold leading-snug ${size === 'md' ? 'text-lg' : 'text-base'}`}
+      >
         {text}
       </span>
       <span className="mt-4 flex items-end justify-between text-xs">
@@ -145,7 +187,9 @@ export function WhiteCard({
   } ${selected ? 'outline-[3px] outline-sticker outline-solid' : ''} ${
     winner ? 'outline-[4px] outline-sticker outline-solid' : ''
   }`;
-  const style = { transform: `${lifted} rotate(${tilt}deg)` };
+  const style = {
+    transform: `perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) ${lifted} rotate(${tilt}deg)`,
+  };
 
   if (!onSelect) {
     return (
@@ -160,12 +204,30 @@ export function WhiteCard({
       className={`${className} cursor-pointer disabled:cursor-not-allowed disabled:opacity-60`}
       style={style}
       onClick={onSelect}
+      onPointerMove={lean}
+      onPointerDown={lean}
+      onPointerLeave={unlean}
+      onPointerUp={(e) => e.pointerType !== 'mouse' && unlean(e)}
+      onPointerCancel={unlean}
       disabled={disabled}
       aria-pressed={selected}
       aria-label={label ?? text}
     >
       {body}
     </button>
+  );
+}
+
+/** The verdict's rubber stamp, thumped on after the gavel. */
+export function BangerStamp() {
+  return (
+    <div
+      className="banger absolute -bottom-5 -left-3 z-10 rounded-md border-[3px] border-sticker bg-ink px-3 py-1.5 text-center font-black uppercase leading-none tracking-wide text-sticker shadow-[3px_3px_0_var(--color-table-ink)] [font-stretch:125%]"
+      style={{ transform: 'rotate(7deg)' }}
+    >
+      <span className="block text-[0.65rem] tracking-[0.2em]">Certified</span>
+      <span className="block text-xl">Banger</span>
+    </div>
   );
 }
 

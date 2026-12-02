@@ -23,9 +23,8 @@ html {
   color: var(--color-paper);
 }
 
-body {
-  background: var(--color-table);
-}
+/* No body background: html carries the table colour, so the courtroom
+   spotlight (fixed, negative z-index) can sit between the table and the cards. */
 
 /* Keyboard focus is always visible, in the sticker colour. */
 :focus-visible {
@@ -121,10 +120,109 @@ body {
   animation: stamp 260ms cubic-bezier(0.3, 1.4, 0.5, 1) 200ms both;
 }
 
+/* M6: dust kicked up where the black card lands. */
+.dust-ring {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  bottom: -14px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid var(--color-mist);
+  opacity: 0;
+  pointer-events: none;
+  animation: dust 520ms ease-out 260ms both;
+}
+@keyframes dust {
+  0% {
+    transform: scale(0.55);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.35, 1.6);
+    opacity: 0;
+  }
+}
+
+/* M6: "CERTIFIED BANGER", stamped on after the gavel. */
+@keyframes banger {
+  0% {
+    transform: rotate(7deg) scale(2.4);
+    opacity: 0;
+  }
+  100% {
+    transform: rotate(7deg) scale(1);
+    opacity: 1;
+  }
+}
+.banger {
+  animation: banger 280ms cubic-bezier(0.3, 1.5, 0.5, 1) 650ms both;
+}
+
+/* M6: holographic foil on a winner's streak. */
+.foil::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(255, 0, 170, 0.3) 34%,
+    rgba(0, 240, 255, 0.3) 44%,
+    rgba(255, 240, 0, 0.3) 54%,
+    rgba(0, 255, 130, 0.26) 64%,
+    transparent 78%
+  );
+  background-size: 260% 100%;
+  mix-blend-mode: screen;
+  animation: foil 3.2s linear infinite;
+}
+@keyframes foil {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -120% 0;
+  }
+}
+
+/* M6: the courtroom spotlight while the judge deliberates (sits under the cards). */
+.spotlight {
+  background:
+    radial-gradient(ellipse 55% 50% at 50% 34%, rgba(255, 255, 255, 0.12), transparent 70%),
+    radial-gradient(ellipse 90% 80% at 50% 36%, transparent 40%, rgba(5, 10, 70, 0.7) 100%);
+}
+
+/* M6: EMP static. */
+.fx-static {
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.18) 0 2px, transparent 2px 4px),
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.25) 0 1px, transparent 1px 3px);
+  animation: static-jitter 90ms steps(2) infinite;
+}
+@keyframes static-jitter {
+  from {
+    background-position: 0 0, 0 0;
+  }
+  to {
+    background-position: 0 7px, 5px 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .slam,
-  .stamp {
+  .stamp,
+  .banger {
     animation: none;
+  }
+  .dust-ring {
+    display: none;
+  }
+  .foil::after {
+    animation: none;
+    background-position: 50% 0;
   }
   .btn {
     transition: none;

@@ -13,13 +13,16 @@ import { execSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 
 const SERVER_DIR = path.resolve(__dirname, '..');
-const SUITES = ['edge_cases.test.ts', 'game_engine.test.ts', 'hardening.test.ts', 'house_rules.test.ts', 'protocol_v2.test.ts'];
+const SUITES = ['edge_cases.test.ts', 'game_engine.test.ts', 'hardening.test.ts', 'house_rules.test.ts', 'protocol_v2.test.ts', 'mods.test.ts', 'limits.test.ts'];
 
 const env = {
   ...process.env,
   // Relative SQLite paths resolve from the prisma/ folder (where schema.prisma lives).
   DATABASE_URL: 'file:./test.db',
   NODE_ENV: 'test',
+  // Every suite connects from 127.0.0.1; the abuse-limit tests set their own limits.
+  ROOMS_PER_IP_PER_10_MIN: '100000',
+  CONNECTIONS_PER_IP: '100000',
 };
 
 function sh(cmd: string) {

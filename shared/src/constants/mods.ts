@@ -22,6 +22,8 @@ export interface GameModDefinition {
   emoji: string;
   /** Which game phases this mod hooks into. */
   affectedPhases: string[];
+  /** Shown as "coming later" and can't be switched on yet. */
+  comingSoon?: boolean;
 }
 
 export const MOD_REGISTRY: Record<GameMod, GameModDefinition> = {
@@ -92,7 +94,7 @@ export const MOD_REGISTRY: Record<GameMod, GameModDefinition> = {
     tier: 'SPICE_MOD',
     name: 'The Traitor',
     description:
-      'A randomly designated secret saboteur earns bonus points if the judge picks the worst answer.',
+      'One player is secretly the Traitor each round. Catch them by majority accusation (they lose a point) or they get away with it (+1).',
     emoji: '🕵️',
     affectedPhases: ['ROUND_INIT', 'SCORE_AND_DECAY'],
   },
@@ -141,7 +143,7 @@ export const MOD_REGISTRY: Record<GameMod, GameModDefinition> = {
     tier: 'GAME_MODE',
     name: 'Last Man Standing',
     description:
-      "Every round, the worst answer earns a strike. Three strikes and you're eliminated.",
+      "At the end of every round, the lowest-ranked player takes a strike. Three strikes and you're out.",
     emoji: '🎯',
     affectedPhases: ['VERDICT_AND_VETO', 'SCORE_AND_DECAY'],
   },
@@ -161,7 +163,7 @@ export const MOD_REGISTRY: Record<GameMod, GameModDefinition> = {
     tier: 'GAME_MODE',
     name: 'Unhinged Debate',
     description:
-      'Two players must argue opposite sides of an absurd proposition using their submitted cards.',
+      'After the judge picks, everyone else gets to argue against it. Then the judge keeps the winner or switches.',
     emoji: '🎙️',
     affectedPhases: ['DELIBERATION'],
   },
@@ -182,6 +184,7 @@ export const MOD_REGISTRY: Record<GameMod, GameModDefinition> = {
     description: 'Players can trade, auction, or negotiate white cards before submitting.',
     emoji: '🕶️',
     affectedPhases: ['SUBMISSION'],
+    comingSoon: true,
   },
 
   [GameMod.SURVIVAL_MODE]: {
@@ -199,7 +202,7 @@ export const MOD_REGISTRY: Record<GameMod, GameModDefinition> = {
     tier: 'GAME_MODE',
     name: 'The Final Boss',
     description:
-      'The player with the most points becomes the Final Judge, and everyone else gets one attempt to defeat them.',
+      'For the last rounds the leader judges every round, and the next three players each get a round where they choose the black card.',
     emoji: '👑',
     affectedPhases: ['ROUND_INIT', 'VERDICT_AND_VETO'],
   },

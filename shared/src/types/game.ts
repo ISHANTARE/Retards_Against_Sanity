@@ -19,6 +19,9 @@ export enum GamePhase {
   /** Phase 2: Black card displayed with animated slam. */
   PROMPT_REVEAL = 'PROMPT_REVEAL',
 
+  /** The Final Boss: a challenger picks this round's black card from 3 options. */
+  PROMPT_CHOICE = 'PROMPT_CHOICE',
+
   /** Phase 3: Players select white card(s) from hand. Timers run. */
   SUBMISSION = 'SUBMISSION',
 
@@ -27,6 +30,9 @@ export enum GamePhase {
 
   /** Phase 5: Judge reads cards; Defense Attorney objection window. */
   DELIBERATION = 'DELIBERATION',
+
+  /** Unhinged Debate: players contest the judge's pick; the judge keeps or switches it. */
+  DEBATE = 'DEBATE',
 
   /** Phase 6: Judge picks winner; Reverse Card / People's Court vetoes. */
   VERDICT_AND_VETO = 'VERDICT_AND_VETO',
@@ -161,7 +167,8 @@ export type AudioCue =
   | 'SFX_EVENT_FANFARE'
   | 'SFX_CHARACTER_STING'
   | 'SFX_IMPERSONATE'
-  | 'SFX_PUNISHMENT_BUZZ';
+  | 'SFX_PUNISHMENT_BUZZ'
+  | 'SFX_EMBARRASSED';
 
 /** AFK judge resolution actions. */
 export type AfkAction = 'ASSIGN_RANDOM' | 'WAIT_FOR_JUDGE';

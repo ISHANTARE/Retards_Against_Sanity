@@ -64,7 +64,7 @@ export function secureToken(): string {
  * can't waste a turn on a card that does nothing.
  * NOPE! needs a reaction-window system (see docs/REVIEW_NOTES.md §2.1).
  */
-export const DISABLED_POWERUPS: ReadonlySet<PowerUpType> = new Set([PowerUpType.NOPE]);
+export const DISABLED_POWERUPS: ReadonlySet<PowerUpType> = new Set<PowerUpType>();
 
 // ─── CardPool Class ──────────────────────────────────────────────────────────
 

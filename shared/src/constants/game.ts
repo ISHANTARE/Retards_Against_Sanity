@@ -39,6 +39,12 @@ export const GAME_DEFAULTS = {
   NOPE_RESPONSE_WINDOW: 5,
   /** Seconds a victim has to challenge a Steal Your Answer. */
   STEAL_CHALLENGE_WINDOW: 5,
+  /** Seconds anyone eligible has to play NOPE! on a power-up (each NOPE! restarts it). */
+  REACTION_WINDOW_SECONDS: 5,
+  /** Rounds a Hand Shackle keeps the target's hand one card smaller. */
+  HAND_SHACKLE_ROUNDS: 2,
+  /** Rounds the Cone of Shame stays on (the round it's played, plus the next). */
+  CONE_OF_SHAME_ROUNDS: 2,
 
   // ── Timers ─────────────────────────────────────────────────────────────────
 
@@ -58,6 +64,16 @@ export const GAME_DEFAULTS = {
   INTERCEPTION_WINDOW: 5,
   /** Seconds the round results stay on screen before the next round. */
   RESULTS_PAUSE_SECONDS: 6,
+  /** With Power-Ups on: seconds after every verdict for a Reverse Card (no info leak). */
+  OBJECTION_PAUSE_SECONDS: 5,
+  /** Unhinged Debate: seconds to contest the judge's pick before the judge decides. */
+  DEBATE_SECONDS: 45,
+  /** The Final Boss: seconds a challenger has to choose the black card. */
+  PROMPT_CHOICE_SECONDS: 20,
+  /** The Final Boss: black cards offered to the challenger. */
+  PROMPT_CHOICE_OPTIONS: 3,
+  /** The Final Boss: how many challengers (next in the rankings) get a round each. */
+  FINAL_BOSS_CHALLENGERS: 3,
 
   // ── Economy ────────────────────────────────────────────────────────────────
 
@@ -128,6 +144,8 @@ export const SETTINGS_LIMITS = {
   handSize: { min: GAME_DEFAULTS.MIN_HAND_SIZE, max: 15 },
   selectedDeckIds: { max: 60 },
   password: { max: 64 },
+  /** 0 = off. Otherwise the game ends once someone reaches this many points. */
+  pointsToWin: { min: 0, max: 50 },
 } as const;
 
 /**

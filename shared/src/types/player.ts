@@ -32,6 +32,10 @@ export interface Player {
   strikes: number;
   /** True if eliminated in Last Man Standing mode (spectating rest of match). */
   isEliminated: boolean;
+  /** Wearing the Cone of Shame (shown next to their name). */
+  hasCone: boolean;
+  /** Rounds won in a row (judging doesn't break a streak; losing does). */
+  winStreak: number;
   /** Public Character Card (null if none or if secret like The Traitor). */
   activeCharacterCard: CharacterCard | null;
 }
