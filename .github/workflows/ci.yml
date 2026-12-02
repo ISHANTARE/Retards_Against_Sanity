@@ -20,3 +20,7 @@ jobs:
         run: npm run typecheck
       - name: Run tests (isolated SQLite test DB, seeded on the fly)
         run: npm test
+      - name: Install Playwright's Chromium
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests (3 players play a full game in real browsers)
+        run: npm run test:e2e

@@ -53,6 +53,8 @@ import type {
   WhiteCardChoice,
   GameStateSnapshot,
   PlayerLeftPayload,
+  HostChangedPayload,
+  PlayerReconnectedPayload,
 } from '@ras/shared';
 import {
   CardPool,
@@ -384,25 +386,15 @@ export class GameRoom {
     player.disconnectedAt = Date.now();
 
     const events: GameEvent[] = [];
-    let newHostId: string | undefined;
 
-    if (player.isHost) {
-      player.isHost = false;
-      const nextHost = this.getActivePlayers()[0];
-      if (nextHost) {
-        nextHost.isHost = true;
-        newHostId = nextHost.id;
-      }
-    }
-
+    // Owner rule: a disconnected host keeps the role for
+    // HOST_RECONNECT_GRACE_SECONDS. If they don't come back in time,
+    // transferHostIfAbsent() hands it to a random connected player. A host who
+    // leaves on purpose hands over at once (see leavePlayer).
     events.push({
       target: 'all',
       event: 'PLAYER_LEFT',
-      payload: {
-        playerId,
-        reason,
-        newHostId,
-      },
+      payload: { playerId, reason } satisfies PlayerLeftPayload,
     });
 
     if (this.phase === GamePhase.SUBMISSION) {
@@ -473,15 +465,17 @@ export class GameRoom {
 
     const events: GameEvent[] = [];
 
-    if (this.phase === GamePhase.LOBBY) {
-      player.status = PlayerStatus.CONNECTED;
-    } else {
-      player.status = PlayerStatus.SPECTATING;
-    }
+    // Owner rule: back while cards are still being chosen → play this round.
+    // Back after that → watch until next round (a card you'd already played
+    // still counts, because submissions are never removed on disconnect).
+    const canPlayNow =
+      this.phase === GamePhase.LOBBY ||
+      (this.phase === GamePhase.SUBMISSION && !player.isEliminated);
+    player.status = canPlayNow ? PlayerStatus.CONNECTED : PlayerStatus.SPECTATING;
 
-    // Ensure room has a host if none is active
-    if (!Array.from(this.players.values()).some((p) => p.isHost && p.status !== PlayerStatus.DISCONNECTED)) {
-      for (const p of this.players.values()) p.isHost = false;
+    // Only claim the host role if nobody holds it at all (the host's own
+    // grace period is respected; see transferHostIfAbsent).
+    if (!Array.from(this.players.values()).some((p) => p.isHost)) {
       player.isHost = true;
     }
 
@@ -519,8 +513,8 @@ export class GameRoom {
         payload: {
           playerId: player.id,
           playerName: player.name,
-          status: 'SPECTATING_UNTIL_NEXT_ROUND',
-        },
+          status: canPlayNow ? 'PLAYING' : 'SPECTATING_UNTIL_NEXT_ROUND',
+        } satisfies PlayerReconnectedPayload,
       });
     } else {
       events.push({
@@ -547,10 +541,7 @@ export class GameRoom {
     let newHostId: string | undefined;
 
     if (player.isHost && this.players.size > 0) {
-      // Prefer someone who is actually connected.
-      const nextHost =
-        Array.from(this.players.values()).find((p) => p.status === PlayerStatus.CONNECTED) ??
-        this.players.values().next().value!;
+      const nextHost = this.pickRandomHost(player.id) ?? this.players.values().next().value!;
       nextHost.isHost = true;
       newHostId = nextHost.id;
     }
@@ -576,7 +567,48 @@ export class GameRoom {
 
     player.hasLeft = true;
     player.sessionToken = secureToken(); // the old token can never reclaim the seat
-    return this.disconnectPlayer(playerId, reason);
+    const events = this.disconnectPlayer(playerId, reason);
+    if (player.isHost) events.push(...this.handHostTo(this.pickRandomHost(player.id)));
+    return events;
+  }
+
+  /** A random connected player (other than `excludeId`) to take over as host. */
+  private pickRandomHost(excludeId: string): InternalPlayer | null {
+    const candidates = Array.from(this.players.values()).filter(
+      (p) => p.id !== excludeId && p.status !== PlayerStatus.DISCONNECTED && !p.hasLeft,
+    );
+    if (candidates.length === 0) return null;
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
+  /** Moves the host role to `next` and announces it. */
+  private handHostTo(next: InternalPlayer | null): GameEvent[] {
+    if (!next) return [];
+    const previous = Array.from(this.players.values()).find((p) => p.isHost) ?? null;
+    if (previous?.id === next.id) return [];
+    for (const p of this.players.values()) p.isHost = false;
+    next.isHost = true;
+    return [
+      {
+        target: 'all',
+        event: 'HOST_CHANGED',
+        payload: { previousHostId: previous?.id ?? null, newHostId: next.id } satisfies HostChangedPayload,
+      },
+    ];
+  }
+
+  /**
+   * Owner rule: if the host has been disconnected for longer than
+   * HOST_RECONNECT_GRACE_SECONDS (30 s), a random connected player becomes
+   * host. Called by the socket layer's grace timer and by the room sweep.
+   */
+  transferHostIfAbsent(now: number = Date.now()): GameEvent[] {
+    const host = Array.from(this.players.values()).find((p) => p.isHost);
+    if (!host || host.status !== PlayerStatus.DISCONNECTED || host.disconnectedAt === null) {
+      return [];
+    }
+    if (now - host.disconnectedAt < GAME_DEFAULTS.HOST_RECONNECT_GRACE_SECONDS * 1000) return [];
+    return this.handHostTo(this.pickRandomHost(host.id));
   }
 
   /**

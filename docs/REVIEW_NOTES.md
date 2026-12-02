@@ -38,6 +38,12 @@
 - **Cleanup sweep** every 30 s. A disconnected seat lasts 60 s in the lobby and 15 min mid-game. A room with nobody connected closes after 2 min (so a host can refresh), and a finished room after 10 min. A new host is always a connected player.
 - **Client is on Next.js 16.4** (Turbopack builds clean). That cleared the postcss advisory.
 
+**Playable vanilla client (done):** home (create, join by code, open rooms list, server status, CAH credit), lobby (invite code and link, host settings and deck picker, start), rounds (hand, judge view, anonymous reveal, crowning, results with winner stamp), game over and play again. The client is driven entirely by `STATE_SYNC`. Your seat is kept per tab, so a refresh reclaims it and a second tab joins as a new player. `e2e/vanilla-game.spec.ts` (Playwright, 3 tests) plays a whole 3-player game in real browsers and runs in CI.
+
+**Reconnect & host rules (owner ruling, implemented):** back while cards are being chosen → play this round; back after judging starts → watch until next round; a card already played still counts. A disconnected host keeps the role for 30 s, then a random connected player takes over (immediately if they leave on purpose). Covered by `house_rules.test.ts` (Categories 6–7), a socket test in `protocol_v2.test.ts`, and a mid-round refresh in the browser test.
+
+> The remaining work is now planned as milestones in [ROADMAP.md](ROADMAP.md). The list below is kept as history.
+
 **Still open** (needs design work or belongs to the next phase):
 - **TV / host-screen mode** (`isHostScreen`) is still ignored. Planned after personal-device mode.
 - **Remaining `npm audit` items:** Prisma 6's CLI config tooling (cleared by the Prisma 7 upgrade with the Postgres move) and `ws` inside socket.io-client (only affects Node clients such as our tests, not browsers).

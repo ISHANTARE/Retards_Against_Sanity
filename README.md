@@ -4,7 +4,8 @@ A free, web-based revival of Cards Against Humanity with opt-in chaos: power-ups
 
 - Game design: [docs/GAME_DESIGN_DOCUMENT.md](docs/GAME_DESIGN_DOCUMENT.md)
 - Real-time protocol: [docs/WEBSOCKET_PROTOCOL.md](docs/WEBSOCKET_PROTOCOL.md)
-- Current state, known issues and roadmap: [docs/REVIEW_NOTES.md](docs/REVIEW_NOTES.md)
+- What's left to build, in order: [docs/ROADMAP.md](docs/ROADMAP.md)
+- Review history, house rules and known issues: [docs/REVIEW_NOTES.md](docs/REVIEW_NOTES.md)
 
 ## Layout
 
@@ -49,6 +50,14 @@ Runs every server test suite against a separate `server/prisma/test.db` that is 
 ```bash
 npm run typecheck
 ```
+
+```bash
+npm run test:e2e
+```
+
+Plays a full 3-player game in real browsers (Playwright) against its own server, database and production build of the client. Locally it uses the Microsoft Edge that ships with Windows; CI installs Chromium.
+
+To play locally, run `npm run dev` and open http://localhost:3000 in a few browser windows (or private windows). Each tab is its own player.
 
 ## Credits
 

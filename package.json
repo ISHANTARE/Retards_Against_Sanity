@@ -15,9 +15,11 @@
     "build": "npm -w shared run build && npm -w server run build && npm -w client run build",
     "typecheck": "npm -w shared run build && npm -w server exec tsc -- --noEmit && npm -w client exec tsc -- --noEmit",
     "test": "npm -w shared run build && npm -w server test",
-    "db:setup": "npm -w server run db:setup"
+    "db:setup": "npm -w server run db:setup",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "concurrently": "^9.0.0"
   }
 }

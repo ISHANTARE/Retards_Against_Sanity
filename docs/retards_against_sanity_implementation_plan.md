@@ -1,5 +1,7 @@
 # Implementation Plan: Retards Against Sanity (Web Game)
 
+> **Status (2 Dec 2026):** this is the original plan, kept for reference. Phases 1–3 and most of 5 are done, and parts of it were superseded by owner rulings. **The current plan for the remaining work is [ROADMAP.md](ROADMAP.md).**
+
 A progressive, step-by-step engineering roadmap to build a high-performance, real-time, animation-rich multiplayer party battler.
 
 ---

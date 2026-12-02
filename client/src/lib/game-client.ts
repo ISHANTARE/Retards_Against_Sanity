@@ -1,0 +1,208 @@
+'use client';
+
+// =============================================================================
+// game-client.ts — The client's single connection to the game server.
+//
+// The server sends a full STATE_SYNC snapshot after every change (Protocol v2),
+// so the client never reconstructs state from events: it stores the latest
+// snapshot and renders it. This module owns the socket, keeps the store in
+// sync, reclaims your seat after a refresh or reconnect, and exposes one
+// function per player action.
+// =============================================================================
+
+import { create } from 'zustand';
+import type {
+  ErrorPayload,
+  GameStateSnapshot,
+  RoomSettings,
+  WildCardOverride,
+} from '@ras/shared';
+import { getSocket } from './socket';
+import { clearSession, loadSession, saveName, saveSession } from './session';
+
+export type ConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting';
+
+/** Why we're no longer in a room, when the server decided it. */
+export type ExitReason = 'kicked' | 'replaced' | null;
+
+interface GameStore {
+  connection: ConnectionState;
+  snapshot: GameStateSnapshot | null;
+  /** serverTime − local time, so countdowns match the server's clock. */
+  clockOffset: number;
+  error: (ErrorPayload & { at: number }) | null;
+  exitReason: ExitReason;
+  /** True while a create/join request is waiting for the server. */
+  pending: boolean;
+}
+
+export const useGame = create<GameStore>(() => ({
+  connection: 'idle',
+  snapshot: null,
+  clockOffset: 0,
+  error: null,
+  exitReason: null,
+  pending: false,
+}));
+
+/** The room this tab is trying to be in (used to reclaim the seat on reconnect). */
+let wantedRoom: string | null = null;
+/** Name used for the pending join, so it can be remembered once it succeeds. */
+let pendingName: string | null = null;
+let bound = false;
+
+function bindSocket() {
+  if (bound) return;
+  bound = true;
+  const socket = getSocket();
+
+  socket.on('connect', () => {
+    useGame.setState({ connection: 'connected' });
+    reclaimSeat();
+  });
+  socket.on('disconnect', () => {
+    useGame.setState({ connection: 'reconnecting' });
+  });
+
+  socket.on('STATE_SYNC', (snapshot) => {
+    useGame.setState({
+      snapshot,
+      clockOffset: snapshot.serverTime - Date.now(),
+      pending: false,
+      exitReason: null,
+    });
+  });
+
+  socket.on('ROOM_CREATED', (p) => {
+    wantedRoom = p.roomCode;
+    saveSession({ roomCode: p.roomCode, sessionToken: p.sessionToken, playerId: p.playerId });
+    if (pendingName) saveName(pendingName);
+  });
+
+  socket.on('ROOM_JOINED', (p) => {
+    if (!wantedRoom) return;
+    saveSession({ roomCode: wantedRoom, sessionToken: p.sessionToken, playerId: p.playerId });
+    if (pendingName) saveName(pendingName);
+  });
+
+  socket.on('ERROR', (err) => {
+    if (err.code === 'KICKED' || err.code === 'SESSION_REPLACED') {
+      clearSession();
+      wantedRoom = null;
+      useGame.setState({
+        snapshot: null,
+        exitReason: err.code === 'KICKED' ? 'kicked' : 'replaced',
+      });
+    }
+    useGame.setState({ error: { ...err, at: Date.now() }, pending: false });
+  });
+}
+
+/** Opens the connection (once). Safe to call from any page. */
+export function connect() {
+  bindSocket();
+  const socket = getSocket();
+  if (!socket.connected && !socket.active) {
+    useGame.setState({ connection: 'connecting' });
+    socket.connect();
+  }
+  return socket;
+}
+
+/** If we hold a seat in the room we want, ask the server for it back. */
+function reclaimSeat() {
+  const session = loadSession();
+  if (!wantedRoom || session?.roomCode !== wantedRoom) return;
+  if (useGame.getState().snapshot?.roomCode === wantedRoom) return;
+  getSocket().emit('JOIN_ROOM', {
+    roomCode: wantedRoom,
+    playerName: '',
+    avatarId: 'avatar_01',
+    isHostScreen: false,
+    reconnectToken: session.sessionToken,
+  });
+}
+
+/**
+ * Called by the room page. Returns 'in-room' if this tab is already seated,
+ * 'reclaiming' if a saved seat is being reclaimed, or 'needs-join' if the
+ * player still has to enter a name.
+ */
+export function enterRoom(roomCode: string): 'in-room' | 'reclaiming' | 'needs-join' {
+  connect();
+  wantedRoom = roomCode;
+  if (useGame.getState().snapshot?.roomCode === roomCode) return 'in-room';
+  if (loadSession()?.roomCode === roomCode) {
+    if (getSocket().connected) reclaimSeat();
+    return 'reclaiming';
+  }
+  return 'needs-join';
+}
+
+/** Room codes are stored and compared upper-case. */
+export const normalizeCode = (code: string) => code.trim().toUpperCase();
+
+// ─── Actions ─────────────────────────────────────────────────────────────────
+
+/** Leaves the current room (if any) before creating or joining another. */
+function leaveCurrentRoom() {
+  if (useGame.getState().snapshot) {
+    getSocket().emit('LEAVE_ROOM');
+    useGame.setState({ snapshot: null });
+  }
+  clearSession();
+}
+
+export function createRoom(name: string, settings: Partial<RoomSettings> = {}) {
+  const socket = connect();
+  leaveCurrentRoom();
+  pendingName = name;
+  useGame.setState({ pending: true, error: null, exitReason: null });
+  socket.emit('CREATE_ROOM', { hostPlayerName: name, avatarId: 'avatar_01', settings });
+}
+
+export function joinRoom(roomCode: string, name: string, password?: string) {
+  const socket = connect();
+  const code = normalizeCode(roomCode);
+  if (useGame.getState().snapshot?.roomCode !== code) leaveCurrentRoom();
+  wantedRoom = code;
+  pendingName = name;
+  useGame.setState({ pending: true, error: null, exitReason: null });
+  socket.emit('JOIN_ROOM', {
+    roomCode: code,
+    playerName: name,
+    password: password || undefined,
+    avatarId: 'avatar_01',
+    isHostScreen: false,
+  });
+}
+
+export function leaveRoom() {
+  getSocket().emit('LEAVE_ROOM');
+  wantedRoom = null;
+  clearSession();
+  useGame.setState({ snapshot: null });
+}
+
+export const startGame = () => getSocket().emit('START_GAME');
+
+export const submitCards = (whiteCardIds: string[], wildOverrides: WildCardOverride[] = []) =>
+  getSocket().emit('SUBMIT_CARD', { whiteCardIds, isDoubleDown: false, wildOverrides });
+
+export const pickWinner = (submissionId: string) =>
+  getSocket().emit('JUDGE_PICK_WINNER', { submissionId });
+
+export const forcePickForAfkJudge = () =>
+  getSocket().emit('TRIGGER_AFK_ACTION', { action: 'ASSIGN_RANDOM' });
+
+export const kickPlayer = (playerId: string) => getSocket().emit('KICK_PLAYER', { playerId });
+
+export const updateSettings = (settings: Partial<RoomSettings>) =>
+  getSocket().emit('UPDATE_SETTINGS', { settings });
+
+export const playAgain = () => getSocket().emit('PLAY_AGAIN');
+
+export const dismissError = () => useGame.setState({ error: null });
+
+/** Base URL of the game server's HTTP API (same host as the socket). */
+export const SERVER_URL = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';

@@ -157,6 +157,7 @@ function sweepRooms(io: TypedServer, now: number): void {
   for (const { room, events, closed } of roomManager.sweep(now)) {
     if (closed) {
       clearRoomTimer(room.roomCode);
+      cancelHostTimer(room.roomCode);
       io.in(room.roomCode).socketsLeave(room.roomCode);
       continue;
     }
@@ -169,6 +170,32 @@ function sweepRooms(io: TypedServer, now: number): void {
 }
 
 let activeIo: TypedServer | null = null;
+
+// ─── Host grace period ───────────────────────────────────────────────────────
+// Owner rule: a disconnected host keeps the role for 30 s. One timer per room,
+// restarted if the host drops again, cancelled when they come back.
+
+const hostTimers: Map<string, NodeJS.Timeout> = new Map();
+
+function cancelHostTimer(roomCode: string): void {
+  const t = hostTimers.get(roomCode);
+  if (t) clearTimeout(t);
+  hostTimers.delete(roomCode);
+}
+
+function startHostTimer(io: TypedServer, room: GameRoom): void {
+  cancelHostTimer(room.roomCode);
+  const delayMs = GAME_DEFAULTS.HOST_RECONNECT_GRACE_SECONDS * 1000 * timerScale;
+  const t = setTimeout(() => {
+    hostTimers.delete(room.roomCode);
+    if (roomManager.getRoom(room.roomCode) !== room) return;
+    // This timer *is* the grace period (it's cancelled if the host returns),
+    // so tell the engine the full window has passed.
+    act(io, room, () => room.transferHostIfAbsent(Number.POSITIVE_INFINITY));
+  }, delayMs);
+  t.unref();
+  hostTimers.set(room.roomCode, t);
+}
 
 /** Test-only: run the room sweep as if the clock read `now`. */
 export function __sweepNowForTests(now: number): void {
@@ -357,6 +384,7 @@ export function registerSocketHandlers(io: TypedServer): void {
     function closeRoomIfEmpty(room: GameRoom) {
       if (room.players.size === 0) {
         clearRoomTimer(room.roomCode);
+        cancelHostTimer(room.roomCode);
         roomManager.deleteRoom(room.roomCode);
       }
     }
@@ -440,6 +468,7 @@ export function registerSocketHandlers(io: TypedServer): void {
           socket.join(room.roomCode);
           roomManager.registerSocket(socket.id, room.roomCode, player.id);
           room.emptySince = null;
+          if (player.isHost) cancelHostTimer(room.roomCode);
           dispatchEvents(io, events, room.roomCode);
           syncRoom(io, room);
           return;
@@ -724,7 +753,9 @@ export function registerSocketHandlers(io: TypedServer): void {
       const { room, playerId } = ctx;
 
       // Stale socket: the player already reconnected on a newer one.
-      if (room.players.get(playerId)?.socketId !== socket.id) return;
+      const leaving = room.players.get(playerId);
+      if (leaving?.socketId !== socket.id) return;
+      if (leaving.isHost) startHostTimer(io, room);
 
       try {
         act(io, room, () => room.disconnectPlayer(playerId));

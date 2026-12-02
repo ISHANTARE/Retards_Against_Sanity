@@ -133,7 +133,8 @@ export class RoomManager {
   sweep(now: number = Date.now()): Array<{ room: GameRoom; events: GameEvent[]; closed: boolean }> {
     const out: Array<{ room: GameRoom; events: GameEvent[]; closed: boolean }> = [];
     for (const room of Array.from(this.rooms.values())) {
-      const events = room.purgeDisconnected(now);
+      // Backup for the socket layer's host timer: hand over an absent host.
+      const events = [...room.transferHostIfAbsent(now), ...room.purgeDisconnected(now)];
 
       const connected = Array.from(room.players.values()).some(
         (p) => p.status !== PlayerStatus.DISCONNECTED,

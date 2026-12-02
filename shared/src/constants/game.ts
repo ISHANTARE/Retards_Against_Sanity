@@ -93,6 +93,8 @@ export const GAME_DEFAULTS = {
 
   /** Minutes a disconnected player keeps their seat mid-game (reconnect window). */
   RECONNECT_TOKEN_TTL_MINUTES: 15,
+  /** Seconds a disconnected host keeps the host role before a random player takes over. */
+  HOST_RECONNECT_GRACE_SECONDS: 30,
   /** Seconds a disconnected player keeps their seat in the lobby. */
   LOBBY_DISCONNECT_GRACE_SECONDS: 60,
   /** Seconds a room with nobody connected stays open (e.g. a host refreshing the page). */

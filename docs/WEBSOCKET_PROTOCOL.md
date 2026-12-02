@@ -320,6 +320,8 @@ After a verdict the room enters **`ROUND_RESULTS`** for 6 seconds (`phaseEndsAt`
 `GET /api/rooms` → `{ "rooms": [{ "roomCode", "hostName", "playerCount", "maxPlayers", "phase", "activeMods", "hasPassword", "isJoinable" }] }`. Only `PUBLIC` rooms are listed.
 
 ### 7.6 Room lifecycle & cleanup
-- A **disconnected player keeps their seat** for 60 seconds in the lobby and 15 minutes mid-game (`RECONNECT_TOKEN_TTL_MINUTES`). After that they're removed. If they were host, a connected player takes over.
+- A **disconnected player keeps their seat** for 60 seconds in the lobby and 15 minutes mid-game (`RECONNECT_TOKEN_TTL_MINUTES`). After that they're removed.
+- **Reconnecting mid-round:** back during `SUBMISSION` → you play this round (`PLAYER_RECONNECTED.status: "PLAYING"`). Back later → you watch until the next round (`"SPECTATING_UNTIL_NEXT_ROUND"`); a card you'd already played still counts.
+- **Host grace period:** a disconnected host keeps the role for 30 s (`HOST_RECONNECT_GRACE_SECONDS`). After that a random connected player becomes host and everyone gets `HOST_CHANGED { previousHostId, newHostId }`. A host who sends `LEAVE_ROOM` hands over immediately.
 - **A room nobody is connected to** is closed after 2 minutes, so a host who refreshes the page doesn't lose the room.
 - **A finished room (`GAME_OVER`)** is closed 10 minutes after the game ends unless the host starts a new game.

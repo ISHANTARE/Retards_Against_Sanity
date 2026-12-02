@@ -1,16 +1,23 @@
-import type { Metadata } from 'next';
-import { Inter } from 'next/font/google';
+import type { Metadata, Viewport } from 'next';
+import { Archivo } from 'next/font/google';
 import './globals.css';
 
-const inter = Inter({
+// One family, used expressively: the width axis runs from condensed labels
+// to the ultra-expanded wordmark.
+const archivo = Archivo({
   subsets: ['latin'],
   display: 'swap',
-  variable: '--font-inter',
+  axes: ['wdth'],
+  variable: '--font-archivo',
 });
 
 export const metadata: Metadata = {
   title: 'Retards Against Sanity',
-  description: 'A chaotic, animation-rich multiplayer party card game.',
+  description: 'A free party card game for terrible people. Play in your browser with friends.',
+};
+
+export const viewport: Viewport = {
+  themeColor: '#2340e8',
 };
 
 export default function RootLayout({
@@ -19,10 +26,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={inter.variable}>
-      <body className="bg-zinc-950 text-zinc-100 min-h-screen antialiased font-sans">
-        {children}
-      </body>
+    <html lang="en" className={archivo.variable}>
+      <body className="min-h-dvh font-sans antialiased">{children}</body>
     </html>
   );
 }

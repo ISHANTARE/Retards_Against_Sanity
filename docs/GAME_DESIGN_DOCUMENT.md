@@ -52,7 +52,11 @@ To ensure the game is 100% cost-free to host indefinitely while delivering high-
 
 ### 2.4 Resiliency & Session Handling
 - **Anti-stall timers (all modes, including vanilla):** 45s to submit (auto-submits a card) and 90s for the judge (a random winner is picked). Players can force an AFK judge's pick once the judge disconnects or 30s after the cards are revealed.
-- **Mid-Game Reconnection:** Disconnected players retain their hand, score, and power-up inventory via session tokens. Upon reconnecting, they spectate the active round and seamlessly rejoin interactive play at the beginning of the next round.
+- **Mid-Game Reconnection:** Disconnected players keep their hand, score and power-ups (session token, 15-minute window).
+  - **Back while cards are still being chosen:** they play this round as normal.
+  - **Back after judging has started:** they watch the rest of the round and are dealt back in next round.
+  - **Played a card, then disconnected:** the card still counts and can win.
+- **Host Disconnects:** the host keeps the role for **30 seconds**. If they're back in time nothing changes; otherwise a **random connected player** becomes host. A host who leaves on purpose hands over immediately (also to a random player).
 - **AFK Mitigation:** If a judge or player stalls, active room members are given on-screen prompt buttons: `[Wait for Judge]` or `[Assign Random / Rotate Judge]`.
 - **Room Types:**
   - **Public Rooms:** Listed in the public lobby with player count and active mod tags.

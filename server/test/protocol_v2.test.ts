@@ -231,8 +231,10 @@ async function run() {
     p1.status = PlayerStatus.DISCONNECTED;
     room.leavePlayer(host.id, 'left');
     assert.ok(!room.players.has(host.id));
-    assert.strictEqual(p2.isHost, true, 'host should skip the disconnected player');
-    assert.strictEqual(p1.isHost, false);
+    // Owner rule: a random *connected* player takes over (never the disconnected one).
+    assert.strictEqual(p1.isHost, false, 'host went to a disconnected player');
+    assert.strictEqual([...room.players.values()].filter((p) => p.isHost).length, 1);
+    assert.ok(p2.isHost || ps[3].isHost);
   });
 
   await test('Leave', 'leaving mid-game keeps your score on the board but closes your seat', () => {
@@ -458,6 +460,45 @@ async function run() {
     assert.ok(roomManager.getRoom(created.roomCode), 'room closed before the grace period');
     __sweepNowForTests(Date.now() + 3 * 60_000);
     assert.strictEqual(roomManager.getRoom(created.roomCode), undefined, 'abandoned room never closed');
+  });
+
+  await test('Socket', 'host grace period: back in time keeps host; gone 30 s hands it to a connected player', async () => {
+    __setTimerScaleForTests(0.01); // 30 s grace -> 0.3 s
+    try {
+      const host = await connect();
+      const created = await createRoom(host);
+      const b = await connect();
+      const joinedB = await joinRoom(b, created.roomCode, 'B');
+      const c = await connect();
+      const joinedC = await joinRoom(c, created.roomCode, 'C');
+
+      // Drops and comes straight back: still host after the window.
+      host.disconnect();
+      await wait(50);
+      const host2 = await connect();
+      const back = once<any>(host2, 'ROOM_JOINED');
+      host2.emit('JOIN_ROOM', {
+        roomCode: created.roomCode,
+        playerName: '',
+        avatarId: 'av',
+        isHostScreen: false,
+        reconnectToken: created.sessionToken,
+      });
+      assert.strictEqual((await back).isHost, true);
+      await wait(500);
+      const room = roomManager.getRoom(created.roomCode)!;
+      assert.strictEqual(room.players.get(created.playerId)!.isHost, true, 'lost host despite returning');
+
+      // Drops and stays away: a connected player takes over.
+      const handover = syncWhere(b, (s) => s.hostPlayerId !== created.playerId);
+      host2.disconnect();
+      const snap = await handover;
+      assert.ok([joinedB.playerId, joinedC.playerId].includes(snap.hostPlayerId));
+      b.disconnect();
+      c.disconnect();
+    } finally {
+      __setTimerScaleForTests(1);
+    }
   });
 
   await test('REST', 'GET /api/rooms lists public rooms only, with no secrets', async () => {

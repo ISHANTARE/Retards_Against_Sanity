@@ -40,3 +40,7 @@ next-env.d.ts
 # Local SQLite databases (recreate with: npm run db:setup)
 *.db
 *.db-journal
+
+# Playwright
+test-results/
+playwright-report/

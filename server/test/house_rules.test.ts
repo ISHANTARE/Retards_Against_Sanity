@@ -15,6 +15,7 @@ import assert from 'node:assert';
 import {
   GameMod,
   GamePhase,
+  PlayerStatus,
   PowerUpType,
   GAME_DEFAULTS,
   getStartingPowerUpCount,
@@ -65,6 +66,13 @@ function playRound(room: GameRoom) {
   const ev = room.advanceToDeliberation();
   room.judgePickWinner((ev[0].payload as any).submissions[0].submissionId);
   room.advanceFromResults(); // Protocol v2: leave the results pause
+}
+
+/** From DELIBERATION: judge picks the first answer, then leave the results pause. */
+function playRoundFrom(room: GameRoom) {
+  const first = room.allSubmissions()[0];
+  room.judgePickWinner(first.submissionId);
+  room.advanceFromResults();
 }
 
 const handUpdateFor = (events: GameEvent[], playerId: string) =>
@@ -367,6 +375,132 @@ async function run() {
     assert.strictEqual(room.allSubmissions().length, 0);
     assert.strictEqual(whiteCardCount(room), total, 'white cards leaked');
     assert.strictEqual(dd.doubleDownCharges, 1, 'Double Down not refunded');
+  });
+
+  // ── Reconnecting mid-round ───────────────────────────────────────────────
+  console.log('\n🔌 Category 6: Reconnecting mid-round');
+
+  await test('Reconnect', 'back while cards are still being chosen: you play this round', () => {
+    const { room } = makeRoom();
+    const p = nonJudges(room)[0];
+    room.disconnectPlayer(p.id);
+    const back = room.reconnectPlayer('sock-new', p.sessionToken)!;
+    assert.strictEqual(back.player.status, 'CONNECTED');
+    assert.strictEqual(room.phase, GamePhase.SUBMISSION);
+    assert.ok(room.submitCards(p.id, [p.hand[0].id]).length > 0, 'could not play after reconnecting');
+  });
+
+  await test('Reconnect', 'the round waits for a player who comes back in time', () => {
+    const { room } = makeRoom();
+    const [a, b, c] = nonJudges(room);
+    room.disconnectPlayer(c.id);
+    room.submitCards(a.id, [a.hand[0].id]);
+    room.reconnectPlayer('sock-new', c.sessionToken);
+    room.submitCards(b.id, [b.hand[0].id]);
+    assert.strictEqual(room.phase, GamePhase.SUBMISSION, 'moved on without the returning player');
+    room.submitCards(c.id, [c.hand[0].id]);
+    assert.strictEqual(room.phase, GamePhase.INTERCEPTION);
+  });
+
+  await test('Reconnect', 'back after judging started (without having played): you watch this round', () => {
+    const { room } = makeRoom();
+    const [a, b, c] = nonJudges(room);
+    room.disconnectPlayer(c.id);
+    room.submitCards(a.id, [a.hand[0].id]);
+    room.submitCards(b.id, [b.hand[0].id]);
+    room.advanceToDeliberation();
+    const back = room.reconnectPlayer('sock-new', c.sessionToken)!;
+    assert.strictEqual(back.player.status, 'SPECTATING');
+    playRoundFrom(room);
+    assert.strictEqual(c.status, 'CONNECTED', 'not dealt back in next round');
+  });
+
+  await test('Reconnect', 'played, then disconnected: your card is still judged and can win', () => {
+    const { room } = makeRoom();
+    const [a, b] = nonJudges(room);
+    room.submitCards(a.id, [a.hand[0].id]);
+    const myCard = room.submissions.get(a.id)!.whiteCards[0].id;
+    room.disconnectPlayer(a.id);
+    room.submitCards(b.id, [b.hand[0].id]);
+    for (const p of nonJudges(room)) if (!room.submissions.has(p.id) && p.status === 'CONNECTED') room.submitCards(p.id, [p.hand[0].id]);
+    const reveal = room.advanceToDeliberation()[0].payload as any;
+    const mine = reveal.submissions.find((s: any) => s.whiteCards[0].id === myCard);
+    assert.ok(mine, 'disconnected player’s card missing from the reveal');
+    room.judgePickWinner(mine.submissionId);
+    assert.strictEqual(a.score, 1);
+  });
+
+  // ── Host grace period ────────────────────────────────────────────────────
+  console.log('\n👑 Category 7: Host disconnects');
+
+  /** Lobby with 4 players; returns host and the others. */
+  function lobby() {
+    const room = new GameRoom();
+    const ps = Array.from({ length: 4 }, (_, i) => room.addPlayer(`s${i}`, `P${i}`, 'av').player);
+    return { room, host: ps[0], others: ps.slice(1) };
+  }
+  const GRACE = GAME_DEFAULTS.HOST_RECONNECT_GRACE_SECONDS * 1000;
+
+  await test('Host', 'a disconnected host keeps the role during the 30 s grace period', () => {
+    const { room, host, others } = lobby();
+    room.disconnectPlayer(host.id);
+    assert.strictEqual(host.isHost, true);
+    assert.ok(others.every((p) => !p.isHost));
+    room.transferHostIfAbsent(Date.now() + GRACE - 1000);
+    assert.strictEqual(host.isHost, true, 'host lost the role before 30 s');
+  });
+
+  await test('Host', 'back within 30 s: still the host', () => {
+    const { room, host, others } = lobby();
+    room.disconnectPlayer(host.id);
+    room.reconnectPlayer('sock-new', host.sessionToken);
+    room.transferHostIfAbsent(Date.now() + GRACE + 1000);
+    assert.strictEqual(host.isHost, true);
+    assert.ok(others.every((p) => !p.isHost));
+  });
+
+  await test('Host', 'another player reconnecting during the grace period doesn’t take the role', () => {
+    const { room, host, others } = lobby();
+    room.disconnectPlayer(others[0].id);
+    room.disconnectPlayer(host.id);
+    room.reconnectPlayer('sock-x', others[0].sessionToken);
+    assert.strictEqual(host.isHost, true);
+    assert.strictEqual(others[0].isHost, false);
+  });
+
+  await test('Host', 'after 30 s a random connected player becomes host', () => {
+    const picked = new Set<string>();
+    for (let i = 0; i < 40; i++) {
+      const { room, host, others } = lobby();
+      others[0].status = PlayerStatus.DISCONNECTED;
+      room.disconnectPlayer(host.id);
+      const ev = room.transferHostIfAbsent(Date.now() + GRACE + 1000);
+      const newHost = [...room.players.values()].filter((p) => p.isHost);
+      assert.strictEqual(newHost.length, 1, 'there must be exactly one host');
+      assert.notStrictEqual(newHost[0].id, host.id);
+      assert.notStrictEqual(newHost[0].id, others[0].id, 'a disconnected player became host');
+      assert.ok(ev.some((e) => e.event === 'HOST_CHANGED'));
+      picked.add(newHost[0].id === others[1].id ? 'a' : 'b');
+    }
+    assert.strictEqual(picked.size, 2, 'the new host is not random');
+  });
+
+  await test('Host', 'the old host returning after the handover is a normal player', () => {
+    const { room, host } = lobby();
+    room.disconnectPlayer(host.id);
+    room.transferHostIfAbsent(Date.now() + GRACE + 1000);
+    room.reconnectPlayer('sock-new', host.sessionToken);
+    assert.strictEqual(host.isHost, false);
+    assert.strictEqual([...room.players.values()].filter((p) => p.isHost).length, 1);
+  });
+
+  await test('Host', 'a host who leaves on purpose hands over at once', () => {
+    const { room } = makeRoom();
+    const host = [...room.players.values()].find((p) => p.isHost)!;
+    room.leavePlayer(host.id, 'left');
+    const hosts = [...room.players.values()].filter((p) => p.isHost);
+    assert.strictEqual(hosts.length, 1);
+    assert.notStrictEqual(hosts[0].id, host.id);
   });
 
   const failed = results.filter((r) => !r).length;

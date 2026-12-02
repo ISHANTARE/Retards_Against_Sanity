@@ -299,7 +299,14 @@ export interface GameOverPayload {
 export interface PlayerReconnectedPayload {
   playerId: string;
   playerName: string;
-  status: 'SPECTATING_UNTIL_NEXT_ROUND';
+  /** PLAYING if they're back before judging starts; otherwise they watch until next round. */
+  status: 'PLAYING' | 'SPECTATING_UNTIL_NEXT_ROUND';
+}
+
+/** Broadcast: the host role moved (host left, or didn't return within the grace period). */
+export interface HostChangedPayload {
+  previousHostId: string | null;
+  newHostId: string;
 }
 
 /** Private: X-Ray Specs result — up to 2 face-down submissions, sent only to the user. */
@@ -422,6 +429,7 @@ export interface ServerToClientEvents {
   XRAY_REVEAL: (payload: XRayRevealPayload) => void;
   WHITE_CARD_CHOICE: (payload: WhiteCardChoicePayload) => void;
   STATE_SYNC: (payload: GameStateSnapshot) => void;
+  HOST_CHANGED: (payload: HostChangedPayload) => void;
   ERROR: (payload: ErrorPayload) => void;
   CHAT_MESSAGE: (payload: ChatMessagePayload) => void;
 }
