@@ -7,6 +7,7 @@
 
 import { GameRoom } from './GameRoom';
 import type { InternalPlayer } from './GameRoom';
+import { RoomVisibility } from '@ras/shared';
 import type { RoomSettings, RoomInfo } from '@ras/shared';
 
 export class RoomManager {
@@ -23,16 +24,15 @@ export class RoomManager {
    * Returns the GameRoom instance.
    */
   createRoom(settingsOverride?: Partial<RoomSettings>): GameRoom {
-    // Avoid code collisions (extremely unlikely, but let's be safe)
-    let room: GameRoom;
-    let attempts = 0;
-    do {
-      room = new GameRoom(settingsOverride);
-      attempts++;
-    } while (this.rooms.has(room.roomCode) && attempts < 10);
-
-    this.rooms.set(room.roomCode, room);
-    return room;
+    // ~1M possible 4-char codes, so collisions are rare, but never overwrite a live room.
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const room = new GameRoom(settingsOverride);
+      if (!this.rooms.has(room.roomCode)) {
+        this.rooms.set(room.roomCode, room);
+        return room;
+      }
+    }
+    throw new Error('Could not allocate a free room code');
   }
 
   /**
@@ -106,7 +106,7 @@ export class RoomManager {
   getPublicRoomList(): RoomInfo[] {
     const list: RoomInfo[] = [];
     for (const room of this.rooms.values()) {
-      if (room.settings.visibility === ('PUBLIC' as any)) {
+      if (room.settings.visibility === RoomVisibility.PUBLIC) {
         list.push(room.getRoomInfo());
       }
     }

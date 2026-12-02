@@ -21,10 +21,10 @@ export const GAME_DEFAULTS = {
 
   /** Maximum power-ups a player can hold at once. */
   MAX_POWERUPS: 5,
-  /** Starting power-ups for a 10-round game (when POWERUPS mod is enabled). */
-  POWERUPS_PER_10_ROUNDS: 1,
-  /** Starting power-ups for a 15-round game (when POWERUPS mod is enabled). */
-  POWERUPS_PER_15_ROUNDS: 2,
+  /** Starting power-ups for games of 5–10 rounds (when POWERUPS mod is enabled). */
+  POWERUPS_SHORT_GAME: 1,
+  /** Starting power-ups for games of 11+ rounds (when POWERUPS mod is enabled). */
+  POWERUPS_LONG_GAME: 2,
   /** Probability of pulling a randomized power-up from the communal deck per draw. */
   POWERUP_DRAW_PROBABILITY: 0.2,
   /** Default Double Down charges granted when THE_DOUBLE_DOWN mod is active. */
@@ -50,13 +50,27 @@ export const GAME_DEFAULTS = {
   DEFAULT_VETO_TIMER: 10,
   /** Speedrun mod timer in seconds. */
   SPEEDRUN_TIMER: 10,
+  /** Seconds the judge has to pick a winner before one is picked at random. */
+  DEFAULT_JUDGE_TIMER: 90,
+  /** Seconds after cards are revealed before other players may force an AFK judge's hand. */
+  JUDGE_AFK_GRACE: 30,
+  /** Seconds the interception (power-up / wager) window stays open. */
+  INTERCEPTION_WINDOW: 5,
 
   // ── Economy ────────────────────────────────────────────────────────────────
 
   /** Number of cards drawn from the side deck per pull. */
   SIDE_DECK_DRAW_COUNT: 2,
-  /** Point cost for a side deck draw. */
+  /** Point cost for a side deck draw (only when the host turns point cost on). */
   SIDE_DECK_COST: 1,
+  /** Side-deck pulls allowed per player per round. */
+  SIDE_DECK_PULLS_PER_ROUND: 1,
+  /**
+   * Hard cap on white cards a player may hold at any moment, expressed as
+   * extra room above the room's hand size (7 + 3 = 10 by default). Pulls that
+   * would exceed it make the player choose which pulled cards to keep.
+   */
+  HAND_CAP_EXTRA: 3,
   /** Maximum points a player can wager in The Auction. */
   AUCTION_MAX_WAGER: 2,
 
@@ -79,11 +93,37 @@ export const GAME_DEFAULTS = {
   RECONNECT_TOKEN_TTL_MINUTES: 15,
   /** Room code length (e.g. "MEME" = 4 characters). */
   ROOM_CODE_LENGTH: 4,
+  /** Maximum characters in one chat message (longer messages are truncated). */
+  CHAT_MAX_LENGTH: 300,
+  /** Minimum milliseconds between two chat messages from the same player. */
+  CHAT_COOLDOWN_MS: 500,
+  /** Maximum characters in a player name. */
+  PLAYER_NAME_MAX_LENGTH: 24,
+  /** Maximum characters typed onto a Blank Wild Card. */
+  BLANK_CARD_MAX_LENGTH: 180,
 } as const;
 
-/** Derives the number of starting power-ups from total rounds (when POWERUPS mod is enabled). */
+/**
+ * Allowed ranges for host-configurable room settings. Enforced by the Zod
+ * schemas in `schemas/` (rejects bad input) and again by the GameRoom
+ * constructor (clamps, as defence in depth).
+ */
+export const SETTINGS_LIMITS = {
+  maxRounds: { min: 1, max: 50, default: 10 },
+  maxPlayers: { min: GAME_DEFAULTS.MIN_PLAYERS, max: GAME_DEFAULTS.MAX_PLAYERS },
+  turnTimerSeconds: { min: 5, max: 300 },
+  defenseTimerSeconds: { min: 5, max: 300 },
+  handSize: { min: GAME_DEFAULTS.MIN_HAND_SIZE, max: 15 },
+  selectedDeckIds: { max: 60 },
+  password: { max: 64 },
+} as const;
+
+/**
+ * Starting power-ups per player (when POWERUPS mod is enabled).
+ * Owner rule: under 5 rounds → 0, 5–10 rounds → 1, 11+ rounds → 2.
+ */
 export function getStartingPowerUpCount(totalRounds: number): number {
-  if (totalRounds >= 15) return GAME_DEFAULTS.POWERUPS_PER_15_ROUNDS;
-  if (totalRounds >= 10) return GAME_DEFAULTS.POWERUPS_PER_10_ROUNDS;
+  if (totalRounds >= 11) return GAME_DEFAULTS.POWERUPS_LONG_GAME;
+  if (totalRounds >= 5) return GAME_DEFAULTS.POWERUPS_SHORT_GAME;
   return 0;
 }

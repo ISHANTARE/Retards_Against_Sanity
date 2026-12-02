@@ -65,6 +65,8 @@ export enum GameMod {
   THE_TRAITOR = 'THE_TRAITOR',
   THE_AUCTION = 'THE_AUCTION',
   THE_DOUBLE_DOWN = 'THE_DOUBLE_DOWN',
+  /** Pull 2 extra white cards once per round (point cost is a host setting). Not in vanilla. */
+  SIDE_DECK = 'SIDE_DECK',
 
   // ── Game Modes (Session-Level) ───────────────────────────────────────────
   APOCALYPSE_MODE = 'APOCALYPSE_MODE',

@@ -51,6 +51,7 @@ To ensure the game is 100% cost-free to host indefinitely while delivering high-
 2. **Personal Device Mode:** In remote/Discord play, every player’s interface seamlessly splits into a communal table (top 45%) and private interactive hand/power-up tray (bottom 55%).
 
 ### 2.4 Resiliency & Session Handling
+- **Anti-stall timers (all modes, including vanilla):** 45s to submit (auto-submits a card) and 90s for the judge (a random winner is picked). Players can force an AFK judge's pick once the judge disconnects or 30s after the cards are revealed.
 - **Mid-Game Reconnection:** Disconnected players retain their hand, score, and power-up inventory via session tokens. Upon reconnecting, they spectate the active round and seamlessly rejoin interactive play at the beginning of the next round.
 - **AFK Mitigation:** If a judge or player stalls, active room members are given on-screen prompt buttons: `[Wait for Judge]` or `[Assign Random / Rotate Judge]`.
 - **Room Types:**
@@ -81,8 +82,8 @@ Every round strictly adheres to an authoritative 7-phase lifecycle hook system, 
 3. **Phase 3: Submission Window**
    - Players select white card(s) from hand (including **Wild White Cards** like *Blank* or *Impersonate* if the Wild Cards mod is enabled).
    - Timers run (*Speedrun* mod enforces 10s countdown).
-   - Side-Deck Pull available: Pay 1 point to pull 2 extra cards from the communal deck (no negative point balances allowed).
-   - **Double Down:** If *The Double Down* mod is enabled, each player starts with 1 default Double Down chance; if *Power-Ups* are enabled, players can also pull *Double Down* power-up cards from the deck to use it again. Disabled in Vanilla.
+   - **Side Deck** (only if the *Side Deck* mod is on, never in vanilla): see §5.1 for the rules.
+   - **Double Down:** The player submits a **second, separate answer**. Both go to the judge as independent anonymous entries, which raises the player's odds (handy in a tie-break). A win with either answer is the normal **+1**. If **neither** wins, the player **loses 1 point**, so using it requires at least 1 point. If *The Double Down* mod is enabled, each player starts with 1 free use; if *Power-Ups* are enabled, players can pull *Double Down* power-up cards from the deck to use it again. Disabled in Vanilla.
 4. **Phase 4: Interception & Chaos Window**
    - Cards are locked face-down on the table.
    - If enabled, offensive power-ups (*Steal Your Answer*, *The Nuclear Option*, *X-Ray Specs*) and *The Auction* wagers trigger here.
@@ -106,7 +107,8 @@ Every round strictly adheres to an authoritative 7-phase lifecycle hook system, 
 ### 4.1 Distinct Add-On Systems (Opt-In Only)
 1. **Power-Up Cards** *(Modifier · Chaos · Punishment)*:
    - Held in the player's separate Power-Up tray (max **5 slots**; burn-to-discard modal triggers on a 6th pull).
-   - When the **Power-Ups** mod is enabled, players can receive starting power-ups (scaled by match length: 1 for 10 rounds, 2 for 15 rounds) AND pull randomized/luck-based power-ups directly from the communal drawing deck.
+   - When the **Power-Ups** mod is enabled, players receive starting power-ups scaled by match length (**under 5 rounds: 0 · 5–10 rounds: 1 · 11+ rounds: 2**) AND can pull randomized/luck-based power-ups from the communal drawing deck.
+   - **Full tray:** if a 6th power-up is pulled, the player chooses which to keep: they burn either one of their 5 slotted cards or the new card. Only one such choice can be open at a time.
    - Grouped into 3 categories:
      - **Modifier Cards:** Alter how answers are submitted or scored (*Double Down*, *Rhyme Time*).
      - **Chaos Cards:** Tactical disruptions, counters, and resets (*EMP Jammer*, *NOPE!*, *Hand Knockout*, *The Reverse Card*, *Steal Your Answer*, *The Nuclear Option*, *X-Ray Specs*, *Card Mulligan*, *Tinfoil Hat*, *Black Market Pass*).
@@ -121,13 +123,13 @@ Every round strictly adheres to an authoritative 7-phase lifecycle hook system, 
 ### 4.2 Power-Up Catalog
 | Power-Up | Group | Timing | Effect |
 | :--- | :--- | :--- | :--- |
-| **Double Down** | Modifier | Submission / Instant | Grants +1 Double Down charge to submit 2 answers (lose 1 pt if neither wins). Players also start with 1 default charge when *The Double Down* mod is active. |
+| **Double Down** | Modifier | Submission / Instant | Submit a second, separate answer. A win with either is +1; if neither wins, lose 1 pt (needs ≥1 pt to use). Players also start with 1 free use when *The Double Down* mod is active. |
 | **Rhyme Time** | Modifier | Submission | Forces submitted answers in the round to fit a rhyming constraint. |
 | **EMP Jammer** | Chaos | Start of Round | Disables all power-up usage lobby-wide for 2 consecutive rounds. |
-| **NOPE!** | Chaos | Instant Reaction | Cancels an opponent's activated power-up (e.g., stops a Steal or Nuke). |
+| **NOPE!** | Chaos | Instant Reaction | Cancels an opponent's activated power-up (e.g., stops a Steal or Nuke). *(Not dealt until its reaction window is built.)* |
 | **Hand Knockout** | Chaos | Submission Phase | Instantly discards 1 random card from every opponent's hand. |
 | **The Reverse Card** | Chaos | Post-Judging | Forces the judge to award the win to their 2nd place pick. |
-| **Steal Your Answer** | Chaos | Interception | Steals an opponent's face-down submission; victim receives a 5s challenge window. |
+| **Steal Your Answer** | Chaos | Interception | **Swaps** your face-down answer with an opponent's: you get theirs and they get yours. *(Planned: victim gets a 5s challenge window.)* |
 | **The Nuclear Option** | Chaos | Interception | Incinerates all submitted cards, draws completely fresh hands, and restarts the round. |
 | **Card Mulligan** | Chaos | Submission Phase | Discards player's entire white card hand and draws a fresh set for free. |
 | **X-Ray Specs** | Chaos | Interception | Reveals 2 random face-down submissions before the judge flips them. |
@@ -147,12 +149,16 @@ All mods and modes can be toggled independently or combined in custom lobbies:
 - **The People's Court:** Non-judges can initiate a mob vote to veto an egregious judge decision with a 66% supermajority.
 - **The Traitor:** A randomly designated secret saboteur earns bonus points if the judge selects the objectively worst answer.
 - **The Auction:** Players wager up to 2 points on their own submission for double payoff or loss upon defeat.
-- **The Double Down:** Every player starts with 1 default Double Down chance; extra Double Down power-ups can be pulled from the deck if Power-Ups are enabled.
+- **The Double Down:** Every player starts with 1 free Double Down (submit a second answer: +1 if either wins, −1 if neither does). Extra Double Down power-ups can be pulled from the deck if Power-Ups are enabled.
+- **The Side Deck:** Once per round, during submission and before submitting, a non-judge player may pull **2 extra white cards** from the communal deck.
+  - **Point cost is a host setting** (on/off before the game starts). When on, each pull costs 1 point and needs at least 1 point.
+  - **White-card hand cap:** a player can never hold more than *hand size + 3* white cards (10 by default). If a pull would go over, the player chooses which of the pulled cards to keep; the rest are discarded. With a full hand the side deck can't be used.
+  - With *Power-Ups* on, a pull can also yield a power-up (tray rules in §4.1).
 
 ### 5.2 Game Modes (Session-Level Overhauls)
 - **Apocalypse Mode:** Every 5 rounds, a permanent, escalating mutator is injected into the match.
 - **Last Man Standing:** Every round, the worst answer gets eliminated. Three eliminations and you're out.
-- **Villain Mode:** The judge is secretly assigned a Villain Character personality and must judge according to that personality.
+- **Villain Mode:** The judge is secretly assigned a Villain Character personality and must judge according to that personality. Only the judge sees the persona; everyone else has to guess it.
 - **Unhinged Debate:** Two players must argue opposite sides of an absurd proposition using their cards.
 - **Speedrun:** 10-second submission window; hesitation triggers an automatic random card drop.
 - **Black Market:** Players can trade, auction, or negotiate white cards before submitting.

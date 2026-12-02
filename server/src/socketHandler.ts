@@ -2,25 +2,52 @@
 // socketHandler.ts — Socket.io Event Handler Registration
 //
 // Bridges the pure GameRoom engine with Socket.io by:
-//   1. Listening for client events on each socket.
+//   1. Validating every client payload with a Zod schema (see @ras/shared).
 //   2. Calling the appropriate GameRoom method.
 //   3. Dispatching the returned GameEvents as Socket.io emits.
+//   4. Starting whichever phase timer the room's new phase needs.
 //
-// Timer management (submission timeouts, veto windows) lives here because
-// the engine itself is timer-free for testability.
+// Timer management lives here because the engine itself is timer-free for
+// testability. All timers flow through `syncTimers`, so any action that
+// changes the phase (a submission, a power-up, a disconnect, a timer firing)
+// gets the right follow-up timer.
 //
 // See: docs/WEBSOCKET_PROTOCOL.md
 // =============================================================================
 
 import type { Server, Socket } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '@ras/shared';
-import { GamePhase, GameMod, EventCardType, GAME_DEFAULTS } from '@ras/shared';
+import {
+  GamePhase,
+  GameMod,
+  EventCardType,
+  GAME_DEFAULTS,
+  CreateRoomSchema,
+  JoinRoomSchema,
+  SubmitCardSchema,
+  ActivatePowerUpSchema,
+  DiscardPowerUpSchema,
+  JudgePickWinnerSchema,
+  JudgeMarkWorstSchema,
+  JudgePickFinalistsSchema,
+  CastVetoVoteSchema,
+  TriggerAfkActionSchema,
+  SendChatSchema,
+  PlaceWagerSchema,
+  ResolveWhiteChoiceSchema,
+  NoPayloadSchema,
+} from '@ras/shared';
 import { roomManager } from './engine';
-import type { GameEvent } from './engine';
+import type { GameEvent, GameRoom } from './engine';
 import { deckService } from './services/deckService';
 
 type TypedServer = Server<ClientToServerEvents, ServerToClientEvents>;
 type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
+
+/** Minimal shape of a Zod schema, so this file needs no direct zod import. */
+type Parser<T> = {
+  safeParse(input: unknown): { success: true; data: T } | { success: false };
+};
 
 // ─── Event Dispatcher ────────────────────────────────────────────────────────
 
@@ -28,11 +55,7 @@ type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
  * Takes an array of GameEvents from the engine and dispatches them
  * as actual Socket.io emits.
  */
-function dispatchEvents(
-  io: TypedServer,
-  events: GameEvent[],
-  roomCode: string,
-): void {
+function dispatchEvents(io: TypedServer, events: GameEvent[], roomCode: string): void {
   const room = roomManager.getRoom(roomCode);
   if (!room) return;
 
@@ -64,6 +87,14 @@ function dispatchEvents(
 
 const roomTimers: Map<string, NodeJS.Timeout> = new Map();
 
+/** Multiplier applied to every timer. Tests shrink it so a 90 s timer takes 0.9 s. */
+let timerScale = 1;
+
+/** Test-only: speed up (or restore) all room timers. */
+export function __setTimerScaleForTests(scale: number): void {
+  timerScale = scale;
+}
+
 function clearRoomTimer(roomCode: string): void {
   const timer = roomTimers.get(roomCode);
   if (timer) {
@@ -72,392 +103,64 @@ function clearRoomTimer(roomCode: string): void {
   }
 }
 
-function setRoomTimer(roomCode: string, seconds: number, callback: () => void): void {
-  clearRoomTimer(roomCode);
-  const timer = setTimeout(callback, seconds * 1000);
-  roomTimers.set(roomCode, timer);
+function setRoomTimer(room: GameRoom, seconds: number, callback: () => void): void {
+  clearRoomTimer(room.roomCode);
+  const timer = setTimeout(() => {
+    roomTimers.delete(room.roomCode);
+    // The room may have been deleted (or its code reused) since the timer was set.
+    if (roomManager.getRoom(room.roomCode) !== room) return;
+    try {
+      callback();
+    } catch (err) {
+      console.error(`[timer] room ${room.roomCode}:`, err);
+    }
+  }, seconds * 1000 * timerScale);
+  roomTimers.set(room.roomCode, timer);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// HANDLER REGISTRATION
-// ═══════════════════════════════════════════════════════════════════════════════
+/**
+ * Runs an engine action, emits its events, then starts whatever timer the
+ * room's new phase needs. Every state change goes through here.
+ */
+function act(io: TypedServer, room: GameRoom, action: () => GameEvent[]): void {
+  const before = { phase: room.phase, round: room.currentRound };
+  const events = action();
+  dispatchEvents(io, events, room.roomCode);
+  syncTimers(io, room, before);
+}
 
-export function registerSocketHandlers(io: TypedServer): void {
-  io.on('connection', (socket: TypedSocket) => {
-    console.log(`[+] Player connected: ${socket.id}`);
+/** Starts the timer for the room's current phase if the phase (or round) changed. */
+function syncTimers(
+  io: TypedServer,
+  room: GameRoom,
+  before: { phase: GamePhase; round: number },
+): void {
+  if (room.phase === before.phase && room.currentRound === before.round) return;
 
-    // ── CREATE_ROOM ────────────────────────────────────────────────────
-    socket.on('CREATE_ROOM', async (payload) => {
-      try {
-        const hostName = payload.hostPlayerName?.trim();
-        if (!hostName) {
-          socket.emit('ERROR', { code: 'INVALID_NAME', message: 'Host name is required.' });
-          return;
-        }
-
-        const room = roomManager.createRoom(payload.settings);
-
-        const deckIds =
-          room.settings.selectedDeckIds.length > 0
-            ? room.settings.selectedDeckIds
-            : ['deck_us'];
-
-        const allBlack: Array<{ id: string; text: string; pickCount: number }> = [];
-        const allWhite: Array<{ id: string; text: string }> = [];
-
-        for (const deckId of deckIds) {
-          const deck = await deckService.getDeckById(deckId);
-          if (deck) {
-            allBlack.push(
-              ...deck.blackCards.map((c) => ({
-                id: c.id,
-                text: c.text,
-                pickCount: c.pickCount,
-              })),
-            );
-            allWhite.push(
-              ...deck.whiteCards.map((c) => ({
-                id: c.id,
-                text: c.text,
-              })),
-            );
-          }
-        }
-
-        if (allBlack.length === 0 || allWhite.length === 0) {
-          roomManager.deleteRoom(room.roomCode);
-          socket.emit('ERROR', {
-            code: 'INSUFFICIENT_CARDS',
-            message: 'Selected decks must contain both Black and White cards.',
-          });
-          return;
-        }
-
-        room.loadCards(allBlack, allWhite);
-
-        const { player, events } = room.addPlayer(
-          socket.id,
-          hostName,
-          payload.avatarId,
-        );
-
-        socket.join(room.roomCode);
-        roomManager.registerSocket(socket.id, room.roomCode, player.id);
-
-        socket.emit('ROOM_CREATED', {
-          roomCode: room.roomCode,
-          playerId: player.id,
-          sessionToken: player.sessionToken,
-          settings: room.settings,
-        });
-
-        dispatchEvents(io, events, room.roomCode);
-      } catch (err) {
-        console.error('Error creating room:', err);
-        socket.emit('ERROR', { code: 'CREATE_ROOM_FAILED', message: 'Could not create room.' });
+  switch (room.phase) {
+    case GamePhase.SUBMISSION:
+      startSubmissionTimer(io, room);
+      break;
+    case GamePhase.INTERCEPTION:
+      if (room.hasMod(GameMod.POWERUPS) || room.hasMod(GameMod.THE_AUCTION)) {
+        startInterceptionTimer(io, room);
+      } else {
+        // Nothing can happen in the interception window: go straight to judging.
+        act(io, room, () => room.advanceToDeliberation());
       }
-    });
-
-    // ── JOIN_ROOM ──────────────────────────────────────────────────────
-    socket.on('JOIN_ROOM', (payload) => {
-      const normalizedCode = payload.roomCode?.trim().toUpperCase();
-      const room = roomManager.getRoom(normalizedCode);
-      if (!room) {
-        socket.emit('ERROR', { code: 'ROOM_NOT_FOUND', message: 'Room not found.' });
-        return;
-      }
-
-      // Check returning player reconnection token first (supports mid-game reconnects)
-      if (payload.reconnectToken) {
-        const reconnected = room.reconnectPlayer(socket.id, payload.reconnectToken);
-        if (reconnected) {
-          socket.join(room.roomCode);
-          roomManager.registerSocket(socket.id, room.roomCode, reconnected.player.id);
-          dispatchEvents(io, reconnected.events, room.roomCode);
-          return;
-        }
-      }
-
-      const playerName = payload.playerName?.trim();
-      if (!playerName) {
-        socket.emit('ERROR', { code: 'INVALID_NAME', message: 'Player name is required.' });
-        return;
-      }
-
-      if (room.phase !== GamePhase.LOBBY) {
-        socket.emit('ERROR', {
-          code: 'GAME_IN_PROGRESS',
-          message: 'Game already in progress.',
-        });
-        return;
-      }
-
-      if (room.players.size >= room.settings.maxPlayers) {
-        socket.emit('ERROR', { code: 'ROOM_FULL', message: 'Room is full.' });
-        return;
-      }
-
-      if (room.settings.password && payload.password !== room.settings.password) {
-        socket.emit('ERROR', {
-          code: 'WRONG_PASSWORD',
-          message: 'Incorrect room password.',
-        });
-        return;
-      }
-
-      const { player, events } = room.addPlayer(
-        socket.id,
-        playerName,
-        payload.avatarId,
-      );
-
-      socket.join(room.roomCode);
-      roomManager.registerSocket(socket.id, room.roomCode, player.id);
-
-      dispatchEvents(io, events, room.roomCode);
-    });
-
-    // ── START_GAME ─────────────────────────────────────────────────────
-    socket.on('START_GAME', () => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room, playerId } = ctx;
-
-      const player = room.players.get(playerId);
-      if (!player?.isHost) {
-        socket.emit('ERROR', { code: 'NOT_HOST', message: 'Only the host can start.' });
-        return;
-      }
-
-      if (room.phase !== GamePhase.LOBBY) {
-        socket.emit('ERROR', { code: 'ALREADY_STARTED', message: 'Game already started.' });
-        return;
-      }
-
-      if (room.getActivePlayers().length < GAME_DEFAULTS.MIN_PLAYERS) {
-        socket.emit('ERROR', {
-          code: 'NOT_ENOUGH_PLAYERS',
-          message: `At least ${GAME_DEFAULTS.MIN_PLAYERS} players are required to start.`,
-        });
-        return;
-      }
-
-      if (room.cardPool.totalBlack === 0 || room.cardPool.totalWhite < room.players.size * room.settings.handSize) {
-        socket.emit('ERROR', {
-          code: 'INSUFFICIENT_CARDS',
-          message: 'Not enough cards in the selected decks for this lobby size.',
-        });
-        return;
-      }
-
-      const events = room.startGame();
-      dispatchEvents(io, events, room.roomCode);
-
-      if ((room.phase as GamePhase) === GamePhase.SUBMISSION) {
-        startSubmissionTimer(io, room.roomCode);
-      }
-    });
-
-    // ── SUBMIT_CARD ────────────────────────────────────────────────────
-    socket.on('SUBMIT_CARD', (payload) => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room, playerId } = ctx;
-
-      const events = room.submitCards(
-        playerId,
-        payload.whiteCardIds,
-        payload.isDoubleDown,
-        payload.wildOverrides ?? [],
-      );
-      dispatchEvents(io, events, room.roomCode);
-
-      if (room.phase !== GamePhase.SUBMISSION) {
-        clearRoomTimer(room.roomCode);
-        if (room.phase === GamePhase.INTERCEPTION) {
-          // If neither POWERUPS nor THE_AUCTION is active, advance directly to deliberation
-          if (room.hasMod(GameMod.POWERUPS) || room.hasMod(GameMod.THE_AUCTION)) {
-            startInterceptionTimer(io, room.roomCode);
-          } else {
-            const delibEvents = room.advanceToDeliberation();
-            dispatchEvents(io, delibEvents, room.roomCode);
-          }
-        }
-      }
-    });
-
-    // ── SIDE_DECK_DRAW ─────────────────────────────────────────────────
-    socket.on('SIDE_DECK_DRAW', () => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room, playerId } = ctx;
-
-      const events = room.sideDeckDraw(playerId);
-      dispatchEvents(io, events, room.roomCode);
-    });
-
-    // ── ACTIVATE_POWERUP ───────────────────────────────────────────────
-    socket.on('ACTIVATE_POWERUP', (payload) => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room, playerId } = ctx;
-
-      const events = room.activatePowerUp(
-        playerId,
-        payload.powerUpId,
-        payload.targetPlayerId,
-      );
-      dispatchEvents(io, events, room.roomCode);
-    });
-
-    // ── DISCARD_POWERUP ────────────────────────────────────────────────
-    socket.on('DISCARD_POWERUP', (payload) => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room, playerId } = ctx;
-
-      const events = room.discardPowerUp(playerId, payload.discardedPowerUpId);
-      dispatchEvents(io, events, room.roomCode);
-    });
-
-    // ── JUDGE_PICK_WINNER ──────────────────────────────────────────────
-    socket.on('JUDGE_PICK_WINNER', (payload) => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room, playerId } = ctx;
-
-      if (playerId !== room.currentJudgeId) {
-        socket.emit('ERROR', { code: 'NOT_JUDGE', message: 'Only the judge can pick.' });
-        return;
-      }
-
-      const events = room.judgePickWinner(payload.submissionId);
-      dispatchEvents(io, events, room.roomCode);
+      break;
+    case GamePhase.DELIBERATION:
+      startJudgeTimer(io, room, GAME_DEFAULTS.DEFAULT_JUDGE_TIMER);
+      break;
+    case GamePhase.VERDICT_AND_VETO:
+      startVetoTimer(io, room);
+      break;
+    default:
       clearRoomTimer(room.roomCode);
-
-      if (room.phase === GamePhase.VERDICT_AND_VETO) {
-        startVetoTimer(io, room.roomCode);
-      } else if ((room.phase as GamePhase) === GamePhase.SUBMISSION) {
-        startSubmissionTimer(io, room.roomCode);
-      }
-    });
-
-    // ── JUDGE_MARK_WORST ───────────────────────────────────────────────
-    socket.on('JUDGE_MARK_WORST', (payload) => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room, playerId } = ctx;
-
-      if (playerId !== room.currentJudgeId) {
-        socket.emit('ERROR', { code: 'NOT_JUDGE', message: 'Only the judge can mark worst.' });
-        return;
-      }
-
-      const events = room.judgeMarkWorst(payload.submissionId);
-      dispatchEvents(io, events, room.roomCode);
-    });
-
-    // ── JUDGE_PICK_FINALISTS (Defense Attorney) ────────────────────────
-    socket.on('JUDGE_PICK_FINALISTS', (payload) => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room, playerId } = ctx;
-
-      if (playerId !== room.currentJudgeId) {
-        socket.emit('ERROR', { code: 'NOT_JUDGE', message: 'Only the judge can pick.' });
-        return;
-      }
-
-      const events = room.judgePickFinalists(payload.finalistSubmissionIds);
-      dispatchEvents(io, events, room.roomCode);
-
-      setRoomTimer(room.roomCode, room.settings.defenseTimerSeconds, () => {
-        // After defense time, judge confirms final winner
-      });
-    });
-
-    // ── CAST_VETO_VOTE ─────────────────────────────────────────────────
-    socket.on('CAST_VETO_VOTE', (payload) => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room, playerId } = ctx;
-
-      room.castVetoVote(playerId, payload.voteToOverrule);
-    });
-
-    // ── TRIGGER_AFK_ACTION ─────────────────────────────────────────────
-    socket.on('TRIGGER_AFK_ACTION', (payload) => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room } = ctx;
-
-      if (payload.action === 'ASSIGN_RANDOM' && room.phase === GamePhase.DELIBERATION) {
-        const subs = Array.from(room.submissions.values());
-        if (subs.length > 0) {
-          const randomSub = subs[Math.floor(Math.random() * subs.length)];
-          const events = room.judgePickWinner(randomSub.submissionId);
-          dispatchEvents(io, events, room.roomCode);
-          clearRoomTimer(room.roomCode);
-
-          if ((room.phase as GamePhase) === GamePhase.VERDICT_AND_VETO) {
-            startVetoTimer(io, room.roomCode);
-          } else if ((room.phase as GamePhase) === GamePhase.SUBMISSION) {
-            startSubmissionTimer(io, room.roomCode);
-          }
-        }
-      }
-    });
-
-    // ── CHAT_MESSAGE ───────────────────────────────────────────────────
-    socket.on('CHAT_MESSAGE', (payload) => {
-      const ctx = roomManager.getBySocketId(socket.id);
-      if (!ctx) return;
-      const { room } = ctx;
-
-      io.to(room.roomCode).emit('CHAT_MESSAGE', payload);
-    });
-
-    // ── DISCONNECT ─────────────────────────────────────────────────────
-    socket.on('disconnect', (reason) => {
-      console.log(`[-] Player disconnected: ${socket.id} (${reason})`);
-
-      const ctx = roomManager.unregisterSocket(socket.id);
-      if (!ctx) return;
-      const { room, playerId } = ctx;
-
-      const prevPhase = room.phase;
-      const events = room.disconnectPlayer(playerId);
-      dispatchEvents(io, events, room.roomCode);
-
-      const activePlayers = room.getActivePlayers();
-      if (activePlayers.length === 0) {
-        clearRoomTimer(room.roomCode);
-        roomManager.deleteRoom(room.roomCode);
-        console.log(`[x] Room ${room.roomCode} deleted (empty).`);
-        return;
-      }
-
-      if (prevPhase === GamePhase.SUBMISSION && room.phase === GamePhase.INTERCEPTION) {
-        clearRoomTimer(room.roomCode);
-        if (room.hasMod(GameMod.POWERUPS) || room.hasMod(GameMod.THE_AUCTION)) {
-          startInterceptionTimer(io, room.roomCode);
-        } else {
-          const delibEvents = room.advanceToDeliberation();
-          dispatchEvents(io, delibEvents, room.roomCode);
-        }
-      } else if (room.phase === GamePhase.GAME_OVER) {
-        clearRoomTimer(room.roomCode);
-      }
-    });
-  });
+  }
 }
 
-// ─── Timer Helpers ───────────────────────────────────────────────────────────
-
-function startSubmissionTimer(io: TypedServer, roomCode: string): void {
-  const room = roomManager.getRoom(roomCode);
-  if (!room) return;
-
+function startSubmissionTimer(io: TypedServer, room: GameRoom): void {
   let timerSeconds = room.hasMod(GameMod.SPEEDRUN)
     ? GAME_DEFAULTS.SPEEDRUN_TIMER
     : room.settings.turnTimerSeconds;
@@ -466,70 +169,417 @@ function startSubmissionTimer(io: TypedServer, roomCode: string): void {
     timerSeconds = Math.max(5, Math.floor(timerSeconds / 2));
   }
 
-  setRoomTimer(roomCode, timerSeconds, () => {
+  setRoomTimer(room, timerSeconds, () => {
     if (room.phase !== GamePhase.SUBMISSION) return;
 
-    for (const p of room.getParticipatingPlayers()) {
-      if (p.id === room.currentJudgeId) continue;
-      if (room.submissions.has(p.id)) continue;
+    act(io, room, () => {
+      const events: GameEvent[] = [];
+      // Auto-submit for anyone who ran out of time.
+      for (const p of room.getParticipatingPlayers()) {
+        if (room.phase !== GamePhase.SUBMISSION) break;
+        if (p.id === room.currentJudgeId || room.submissions.has(p.id)) continue;
 
-      const pickCount = room.currentBlackCard?.pickCount ?? 1;
-      // Prefer standard white cards for auto-submit
-      const normalCards = p.hand.filter((c) => !c.wildType);
-      const sourcePool = normalCards.length >= pickCount ? normalCards : p.hand;
-      const autoCards = sourcePool.slice(0, Math.min(pickCount, sourcePool.length));
+        const pickCount = room.currentBlackCard?.pickCount ?? 1;
+        // Prefer standard white cards for auto-submit
+        const normalCards = p.hand.filter((c) => !c.wildType);
+        const sourcePool = normalCards.length >= pickCount ? normalCards : p.hand;
+        const autoCards = sourcePool.slice(0, Math.min(pickCount, sourcePool.length));
+        if (autoCards.length === 0) continue;
 
-      if (autoCards.length > 0) {
         const wildOverrides = autoCards
           .filter((c) => c.wildType === 'BLANK')
           .map((c) => ({ cardId: c.id, customText: '[Auto-submitted]' }));
-
-        const events = room.submitCards(
-          p.id,
-          autoCards.map((c) => c.id),
-          false,
-          wildOverrides,
+        events.push(
+          ...room.submitCards(p.id, autoCards.map((c) => c.id), false, wildOverrides),
         );
-        dispatchEvents(io, events, roomCode);
       }
-    }
-
-    if (room.phase === GamePhase.SUBMISSION) {
-      const events = room.advanceToDeliberation();
-      dispatchEvents(io, events, roomCode);
-    } else if (room.phase === GamePhase.INTERCEPTION) {
-      if (room.hasMod(GameMod.POWERUPS) || room.hasMod(GameMod.THE_AUCTION)) {
-        startInterceptionTimer(io, roomCode);
-      } else {
-        const events = room.advanceToDeliberation();
-        dispatchEvents(io, events, roomCode);
+      // Anyone who still couldn't submit (e.g. an empty hand) is skipped.
+      if (room.phase === GamePhase.SUBMISSION) {
+        events.push(...room.advanceToDeliberation());
       }
-    }
+      return events;
+    });
   });
 }
 
-function startInterceptionTimer(io: TypedServer, roomCode: string): void {
-  const room = roomManager.getRoom(roomCode);
-  if (!room) return;
-
-  setRoomTimer(roomCode, 5, () => {
+function startInterceptionTimer(io: TypedServer, room: GameRoom): void {
+  setRoomTimer(room, GAME_DEFAULTS.INTERCEPTION_WINDOW, () => {
     if (room.phase !== GamePhase.INTERCEPTION) return;
-    const events = room.advanceToDeliberation();
-    dispatchEvents(io, events, roomCode);
+    act(io, room, () => room.advanceToDeliberation());
   });
 }
 
-function startVetoTimer(io: TypedServer, roomCode: string): void {
-  const room = roomManager.getRoom(roomCode);
-  if (!room) return;
+/** If the judge doesn't pick in time, a winner is picked at random so the game never stalls. */
+function startJudgeTimer(io: TypedServer, room: GameRoom, seconds: number): void {
+  setRoomTimer(room, seconds, () => {
+    if (room.phase !== GamePhase.DELIBERATION) return;
+    act(io, room, () => room.judgeAutoPick());
+  });
+}
 
-  setRoomTimer(roomCode, GAME_DEFAULTS.DEFAULT_VETO_TIMER, () => {
+function startVetoTimer(io: TypedServer, room: GameRoom): void {
+  setRoomTimer(room, GAME_DEFAULTS.DEFAULT_VETO_TIMER, () => {
     if (room.phase !== GamePhase.VERDICT_AND_VETO) return;
-    const events = room.resolveVerdict();
-    dispatchEvents(io, events, roomCode);
+    act(io, room, () => room.resolveVerdict());
+  });
+}
 
-    if ((room.phase as GamePhase) === GamePhase.SUBMISSION) {
-      startSubmissionTimer(io, roomCode);
+// ─── Deck loading ────────────────────────────────────────────────────────────
+
+/**
+ * Loads and merges the selected decks. Cards whose text appears in more than
+ * one deck (e.g. US + UK editions) are only included once.
+ */
+async function loadDeckCards(deckIds: string[]) {
+  const black: Array<{ id: string; text: string; pickCount: number }> = [];
+  const white: Array<{ id: string; text: string }> = [];
+  const seenBlack = new Set<string>();
+  const seenWhite = new Set<string>();
+
+  for (const deckId of deckIds) {
+    const deck = await deckService.getDeckById(deckId);
+    if (!deck) continue;
+    for (const c of deck.blackCards) {
+      if (seenBlack.has(c.text)) continue;
+      seenBlack.add(c.text);
+      black.push({ id: c.id, text: c.text, pickCount: c.pickCount });
     }
+    for (const c of deck.whiteCards) {
+      if (seenWhite.has(c.text)) continue;
+      seenWhite.add(c.text);
+      white.push({ id: c.id, text: c.text });
+    }
+  }
+  return { black, white };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// HANDLER REGISTRATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export function registerSocketHandlers(io: TypedServer): void {
+  io.on('connection', (socket: TypedSocket) => {
+    let creatingRoom = false;
+    let lastChatAt = 0;
+
+    const sendError = (code: string, message: string) => socket.emit('ERROR', { code, message });
+
+    /**
+     * Registers a handler whose payload is validated first. Bad payloads get an
+     * INVALID_PAYLOAD error; exceptions are caught and logged instead of
+     * crashing the process (which would end every game on the server).
+     */
+    function on<T>(event: string, schema: Parser<T>, handler: (data: T) => void | Promise<void>) {
+      (socket as any).on(event, async (raw: unknown) => {
+        const parsed = schema.safeParse(raw);
+        if (!parsed.success) {
+          sendError('INVALID_PAYLOAD', `Invalid ${event} payload.`);
+          return;
+        }
+        try {
+          await handler(parsed.data);
+        } catch (err) {
+          console.error(`[${event}] handler error:`, err);
+          sendError('INTERNAL_ERROR', 'Something went wrong on the server.');
+        }
+      });
+    }
+
+    /** The room and player this socket belongs to, if any. */
+    function context() {
+      const ctx = roomManager.getBySocketId(socket.id);
+      if (!ctx) return undefined;
+      const player = ctx.room.players.get(ctx.playerId);
+      if (!player) return undefined;
+      return { room: ctx.room, player };
+    }
+
+    /** Like context(), but also requires the socket to be the current judge. */
+    function judgeContext() {
+      const ctx = context();
+      if (!ctx) return undefined;
+      if (ctx.player.id !== ctx.room.currentJudgeId) {
+        sendError('NOT_JUDGE', 'Only the judge can do that.');
+        return undefined;
+      }
+      return ctx;
+    }
+
+    // ── CREATE_ROOM ────────────────────────────────────────────────────
+    on('CREATE_ROOM', CreateRoomSchema, async (payload) => {
+      if (context() || creatingRoom) {
+        sendError('ALREADY_IN_ROOM', 'You are already in a room.');
+        return;
+      }
+      creatingRoom = true;
+      try {
+        const room = roomManager.createRoom(payload.settings);
+        const deckIds =
+          room.settings.selectedDeckIds.length > 0 ? room.settings.selectedDeckIds : ['deck_us'];
+
+        const { black, white } = await loadDeckCards(deckIds);
+        if (black.length === 0 || white.length === 0) {
+          roomManager.deleteRoom(room.roomCode);
+          sendError('INSUFFICIENT_CARDS', 'Selected decks must contain both Black and White cards.');
+          return;
+        }
+        room.loadCards(black, white);
+
+        const { player, events } = room.addPlayer(socket.id, payload.hostPlayerName, payload.avatarId);
+        socket.join(room.roomCode);
+        roomManager.registerSocket(socket.id, room.roomCode, player.id);
+
+        socket.emit('ROOM_CREATED', {
+          roomCode: room.roomCode,
+          playerId: player.id,
+          sessionToken: player.sessionToken,
+          settings: room.publicSettings(),
+        });
+        dispatchEvents(io, events, room.roomCode);
+      } finally {
+        creatingRoom = false;
+      }
+    });
+
+    // ── JOIN_ROOM ──────────────────────────────────────────────────────
+    on('JOIN_ROOM', JoinRoomSchema, (payload) => {
+      if (context() || creatingRoom) {
+        sendError('ALREADY_IN_ROOM', 'You are already in a room.');
+        return;
+      }
+
+      const room = roomManager.getRoom(payload.roomCode);
+      if (!room) {
+        sendError('ROOM_NOT_FOUND', 'Room not found.');
+        return;
+      }
+
+      // Returning player: take back their seat (supports mid-game reconnects).
+      if (payload.reconnectToken) {
+        const reconnected = room.reconnectPlayer(socket.id, payload.reconnectToken);
+        if (reconnected) {
+          const { player, events, previousSocketId } = reconnected;
+          if (previousSocketId !== socket.id) {
+            // The seat moves to this socket. Detach the old one so its eventual
+            // disconnect can't mark the player as gone.
+            roomManager.unregisterSocket(previousSocketId);
+            io.to(previousSocketId).emit('ERROR', {
+              code: 'SESSION_REPLACED',
+              message: 'This seat was taken over by a newer connection.',
+            });
+            io.in(previousSocketId).socketsLeave(room.roomCode);
+          }
+          socket.join(room.roomCode);
+          roomManager.registerSocket(socket.id, room.roomCode, player.id);
+          dispatchEvents(io, events, room.roomCode);
+          return;
+        }
+      }
+
+      if (!payload.playerName) {
+        sendError('INVALID_NAME', 'Player name is required.');
+        return;
+      }
+      if (room.phase !== GamePhase.LOBBY) {
+        sendError('GAME_IN_PROGRESS', 'Game already in progress.');
+        return;
+      }
+      if (room.players.size >= room.settings.maxPlayers) {
+        sendError('ROOM_FULL', 'Room is full.');
+        return;
+      }
+      if (room.settings.password && payload.password !== room.settings.password) {
+        sendError('WRONG_PASSWORD', 'Incorrect room password.');
+        return;
+      }
+
+      const { player, events } = room.addPlayer(socket.id, payload.playerName, payload.avatarId);
+      socket.join(room.roomCode);
+      roomManager.registerSocket(socket.id, room.roomCode, player.id);
+      dispatchEvents(io, events, room.roomCode);
+    });
+
+    // ── START_GAME ─────────────────────────────────────────────────────
+    on('START_GAME', NoPayloadSchema, () => {
+      const ctx = context();
+      if (!ctx) return;
+      const { room, player } = ctx;
+
+      if (!player.isHost) {
+        sendError('NOT_HOST', 'Only the host can start.');
+        return;
+      }
+      if (room.phase !== GamePhase.LOBBY) {
+        sendError('ALREADY_STARTED', 'Game already started.');
+        return;
+      }
+      if (room.getActivePlayers().length < GAME_DEFAULTS.MIN_PLAYERS) {
+        sendError(
+          'NOT_ENOUGH_PLAYERS',
+          `At least ${GAME_DEFAULTS.MIN_PLAYERS} players are required to start.`,
+        );
+        return;
+      }
+      if (
+        room.cardPool.totalBlack === 0 ||
+        room.cardPool.totalWhite < room.players.size * room.settings.handSize
+      ) {
+        sendError('INSUFFICIENT_CARDS', 'Not enough cards in the selected decks for this lobby size.');
+        return;
+      }
+
+      act(io, room, () => room.startGame());
+    });
+
+    // ── SUBMIT_CARD ────────────────────────────────────────────────────
+    on('SUBMIT_CARD', SubmitCardSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      act(io, ctx.room, () =>
+        ctx.room.submitCards(
+          ctx.player.id,
+          payload.whiteCardIds,
+          payload.isDoubleDown,
+          payload.wildOverrides,
+          payload.doubleDownWhiteCardIds,
+        ),
+      );
+    });
+
+    // ── SIDE_DECK_DRAW ─────────────────────────────────────────────────
+    on('SIDE_DECK_DRAW', NoPayloadSchema, () => {
+      const ctx = context();
+      if (!ctx) return;
+      act(io, ctx.room, () => {
+        const events = ctx.room.sideDeckDraw(ctx.player.id);
+        if (events.length === 0) {
+          sendError(
+            'SIDE_DECK_UNAVAILABLE',
+            'You can’t use the side deck right now (once per round, before submitting, with room in your hand).',
+          );
+        }
+        return events;
+      });
+    });
+
+    // ── RESOLVE_WHITE_CHOICE (hand cap reached on a pull) ──────────────
+    on('RESOLVE_WHITE_CHOICE', ResolveWhiteChoiceSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      act(io, ctx.room, () => {
+        const events = ctx.room.resolveWhiteChoice(ctx.player.id, payload.keepCardIds);
+        if (events.length === 0) sendError('INVALID_CHOICE', 'Pick only from the offered cards, up to the limit shown.');
+        return events;
+      });
+    });
+
+    // ── ACTIVATE_POWERUP ───────────────────────────────────────────────
+    on('ACTIVATE_POWERUP', ActivatePowerUpSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      act(io, ctx.room, () =>
+        ctx.room.activatePowerUp(ctx.player.id, payload.powerUpId, payload.targetPlayerId),
+      );
+    });
+
+    // ── DISCARD_POWERUP ────────────────────────────────────────────────
+    on('DISCARD_POWERUP', DiscardPowerUpSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      act(io, ctx.room, () => ctx.room.discardPowerUp(ctx.player.id, payload.discardedPowerUpId));
+    });
+
+    // ── PLACE_WAGER (The Auction) ──────────────────────────────────────
+    on('PLACE_WAGER', PlaceWagerSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      act(io, ctx.room, () => ctx.room.placeAuctionWager(ctx.player.id, payload.wager));
+    });
+
+    // ── JUDGE_PICK_WINNER ──────────────────────────────────────────────
+    on('JUDGE_PICK_WINNER', JudgePickWinnerSchema, (payload) => {
+      const ctx = judgeContext();
+      if (!ctx) return;
+      act(io, ctx.room, () => ctx.room.judgePickWinner(payload.submissionId));
+    });
+
+    // ── JUDGE_MARK_WORST ───────────────────────────────────────────────
+    on('JUDGE_MARK_WORST', JudgeMarkWorstSchema, (payload) => {
+      const ctx = judgeContext();
+      if (!ctx) return;
+      act(io, ctx.room, () => ctx.room.judgeMarkWorst(payload.submissionId));
+    });
+
+    // ── JUDGE_PICK_FINALISTS (Defense Attorney) ────────────────────────
+    on('JUDGE_PICK_FINALISTS', JudgePickFinalistsSchema, (payload) => {
+      const ctx = judgeContext();
+      if (!ctx) return;
+      const { room } = ctx;
+      const events = room.judgePickFinalists(payload.finalistSubmissionIds);
+      if (events.length === 0) return;
+      dispatchEvents(io, events, room.roomCode);
+      // Finalists get their defense time, then the judge has the normal grace
+      // period to confirm. If they still don't, a finalist is picked at random.
+      startJudgeTimer(io, room, room.settings.defenseTimerSeconds + GAME_DEFAULTS.JUDGE_AFK_GRACE);
+    });
+
+    // ── CAST_VETO_VOTE ─────────────────────────────────────────────────
+    on('CAST_VETO_VOTE', CastVetoVoteSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      act(io, ctx.room, () => ctx.room.castVetoVote(ctx.player.id, payload.voteToOverrule));
+    });
+
+    // ── TRIGGER_AFK_ACTION ─────────────────────────────────────────────
+    on('TRIGGER_AFK_ACTION', TriggerAfkActionSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      const { room } = ctx;
+      if (payload.action === 'WAIT_FOR_JUDGE') return; // The judge timer keeps running.
+
+      if (!room.canForceJudgeAfk()) {
+        sendError('JUDGE_NOT_AFK', 'Give the judge a little longer before overriding them.');
+        return;
+      }
+      act(io, room, () => room.judgeAutoPick());
+    });
+
+    // ── CHAT_MESSAGE ───────────────────────────────────────────────────
+    on('CHAT_MESSAGE', SendChatSchema, (payload) => {
+      const ctx = context();
+      if (!ctx) return;
+      const now = Date.now();
+      if (now - lastChatAt < GAME_DEFAULTS.CHAT_COOLDOWN_MS) return; // Silently drop spam.
+      lastChatAt = now;
+
+      // Identity comes from the server, never from the client.
+      io.to(ctx.room.roomCode).emit('CHAT_MESSAGE', {
+        playerId: ctx.player.id,
+        playerName: ctx.player.name,
+        message: payload.message,
+        timestamp: now,
+      });
+    });
+
+    // ── DISCONNECT ─────────────────────────────────────────────────────
+    socket.on('disconnect', () => {
+      const ctx = roomManager.unregisterSocket(socket.id);
+      if (!ctx) return;
+      const { room, playerId } = ctx;
+
+      // Stale socket: the player already reconnected on a newer one.
+      if (room.players.get(playerId)?.socketId !== socket.id) return;
+
+      try {
+        act(io, room, () => room.disconnectPlayer(playerId));
+      } catch (err) {
+        console.error('[disconnect] handler error:', err);
+      }
+
+      if (room.getActivePlayers().length === 0) {
+        clearRoomTimer(room.roomCode);
+        roomManager.deleteRoom(room.roomCode);
+      }
+    });
   });
 }

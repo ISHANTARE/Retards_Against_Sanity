@@ -116,6 +116,16 @@ export const MOD_REGISTRY: Record<GameMod, GameModDefinition> = {
     affectedPhases: ['SUBMISSION', 'SCORE_AND_DECAY'],
   },
 
+  [GameMod.SIDE_DECK]: {
+    mod: GameMod.SIDE_DECK,
+    tier: 'SPICE_MOD',
+    name: 'The Side Deck',
+    description:
+      'Once per round, pull 2 extra white cards. The host decides whether each pull costs 1 point.',
+    emoji: '🂠',
+    affectedPhases: ['SUBMISSION'],
+  },
+
   // ── Tier 3: Game Modes (Session-Level) ───────────────────────────────────
   [GameMod.APOCALYPSE_MODE]: {
     mod: GameMod.APOCALYPSE_MODE,

@@ -107,6 +107,7 @@ Sent to each player individually to maintain hidden cards.
   "payload": {
     "whiteCardIds": ["wc_110"],
     "isDoubleDown": false,
+    "doubleDownWhiteCardIds": [],   // Double Down: the second answer's cards (same count as the pick)
     "wildOverrides": [
       { "cardId": "wc_wild_1", "customText": "A suspiciously warm doorknob" }
     ]
@@ -228,3 +229,36 @@ Judge selects top 2 finalists before final verdict.
   }
 }
 ```
+
+---
+
+## 6. Side Deck, Hand Cap & Choices (added Dec 2026)
+
+### 6.1 `CLIENT -> SERVER: SIDE_DECK_DRAW`
+No payload. Only works with the `SIDE_DECK` mod, once per round, during SUBMISSION, before submitting, and never for the judge. If the room has `sideDeckCostsPoint: true` (the default), it costs 1 point. A refused pull gets `ERROR { code: "SIDE_DECK_UNAVAILABLE" }`.
+
+### 6.2 `SERVER -> INDIVIDUAL_PLAYER: WHITE_CARD_CHOICE`
+Sent when pulled white cards don't all fit under the hand cap (hand size + 3).
+```typescript
+{ "offeredCards": [{ "id": "wc_1", "text": "..." }, { "id": "wc_2", "text": "..." }], "keepCount": 1 }
+```
+
+### 6.3 `CLIENT -> SERVER: RESOLVE_WHITE_CHOICE`
+```typescript
+{ "keepCardIds": ["wc_2"] }   // up to keepCount of the offered cards; the rest are discarded
+```
+An unanswered choice is settled automatically (the first offered cards are kept) when the player submits or the round ends.
+
+### 6.4 Power-up tray overflow
+Unchanged: `POWERUP_LIMIT_EXCEEDED`, answered with `DISCARD_POWERUP` (burn a slotted card to keep the new one, or burn the new one).
+
+### 6.5 `HAND_UPDATE` additions
+`sideDeckDrawAvailable` is true only when a pull is allowed right now. `pendingWhiteChoice` and `pendingPowerUp` carry any open choice, so a reconnecting client can show it again.
+
+### 6.6 Other events added in the hardening sprint
+- `CLIENT -> SERVER: PLACE_WAGER { wager: 0..2 }`: The Auction, during INTERCEPTION.
+- `SERVER -> INDIVIDUAL_PLAYER: XRAY_REVEAL { submissions: [...] }`: the X-Ray Specs result.
+- `CLIENT -> SERVER: CHAT_MESSAGE { message }`: the server adds `playerId`, `playerName` and `timestamp`.
+- Error codes: `INVALID_PAYLOAD`, `ALREADY_IN_ROOM`, `SESSION_REPLACED`, `JUDGE_NOT_AFK`, `INVALID_CHOICE`.
+- Villain Mode: `ROUND_START.judgeCharacterCard` is `null`; the persona is only in the judge's `HAND_UPDATE.assignedCharacterCard`.
+- Double Down: `SUBMIT_CARD` takes `doubleDownWhiteCardIds` for the second answer. `CARDS_REVEALED` entries no longer carry `isDoubleDown` (it would link a player's two answers); a doubling player simply has two entries.

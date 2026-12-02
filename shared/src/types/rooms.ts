@@ -30,6 +30,11 @@ export interface RoomSettings {
    * Defaults to ['MODIFIER', 'CHAOS', 'PUNISHMENT'].
    */
   enabledPowerUpGroups?: PowerUpGroup[];
+  /**
+   * SIDE_DECK mod only: whether each side-deck pull costs 1 point.
+   * Host toggle, set before the game starts. Defaults to true.
+   */
+  sideDeckCostsPoint?: boolean;
   selectedDeckIds: string[];
   visibility: RoomVisibility;
   /** Required to join a private room. */

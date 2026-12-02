@@ -153,11 +153,12 @@ async function runAllTests() {
   });
 
   await test('Shared', 'getStartingPowerUpCount calculates scaled powerups correctly', () => {
+    // Owner rule (2 Dec 2026): <5 rounds → 0, 5–10 → 1, 11+ → 2
     assert.strictEqual(getStartingPowerUpCount(0), 0);
-    assert.strictEqual(getStartingPowerUpCount(5), 0);
-    assert.strictEqual(getStartingPowerUpCount(9), 0);
+    assert.strictEqual(getStartingPowerUpCount(4), 0);
+    assert.strictEqual(getStartingPowerUpCount(5), 1);
     assert.strictEqual(getStartingPowerUpCount(10), 1);
-    assert.strictEqual(getStartingPowerUpCount(14), 1);
+    assert.strictEqual(getStartingPowerUpCount(11), 2);
     assert.strictEqual(getStartingPowerUpCount(15), 2);
     assert.strictEqual(getStartingPowerUpCount(50), 2);
   });
@@ -179,9 +180,9 @@ async function runAllTests() {
     assert.strictEqual(groups.size, 3);
   });
 
-  await test('Shared', 'MOD_REGISTRY contains all 18 mods across ADDON_CARD, SPICE_MOD, and GAME_MODE', () => {
+  await test('Shared', 'MOD_REGISTRY contains all 19 mods (incl. SIDE_DECK) across ADDON_CARD, SPICE_MOD, and GAME_MODE', () => {
     const keys = Object.keys(MOD_REGISTRY) as GameMod[];
-    assert.strictEqual(keys.length, 18);
+    assert.strictEqual(keys.length, 19);
     const tiers = new Set<string>();
     for (const key of keys) {
       const def = MOD_REGISTRY[key];

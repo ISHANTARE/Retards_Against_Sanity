@@ -26,7 +26,7 @@ const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:3000';
 
 const app = express();
 app.use(cors({ origin: CLIENT_URL }));
-app.use(express.json());
+app.use(express.json({ limit: '512kb' }));
 
 const httpServer = createServer(app);
 
@@ -40,6 +40,13 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
   // Heartbeat config — tuned for free-tier hosting stability
   pingInterval: 25000,
   pingTimeout: 20000,
+  // No game message comes close to this; the 1 MB default invites abuse.
+  maxHttpBufferSize: 16 * 1024,
+});
+
+// A stray rejected promise must not take down every game on the server.
+process.on('unhandledRejection', (reason) => {
+  console.error('[unhandledRejection]', reason);
 });
 
 // ─── Health Endpoint ─────────────────────────────────────────────────────────

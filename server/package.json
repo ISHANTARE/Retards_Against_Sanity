@@ -8,8 +8,10 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "seed": "prisma db seed",
-    "test": "tsx test/edge_cases.test.ts && tsx test/game_engine.test.ts",
-    "test:engine": "tsx test/game_engine.test.ts"
+    "test": "tsx test/run.ts",
+    "test:engine": "tsx test/run.ts engine",
+    "test:hardening": "tsx test/run.ts hardening",
+    "db:setup": "prisma db push && prisma db seed"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -24,7 +26,7 @@
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
-    "@types/express": "^5.0.0",
+    "@types/express": "^4.17.25",
     "@types/node": "^22.0.0",
     "prisma": "6.19.3",
     "tsx": "^4.19.0",

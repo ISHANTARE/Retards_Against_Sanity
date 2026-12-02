@@ -266,8 +266,10 @@ async function runTestSuite() {
     const pA = nonJudges[0];
     const pB = nonJudges[1];
 
-    // Round 1: pA uses their 1 default Double Down and wins (+2 points)
-    assert.ok(room.submitCards(pA.id, [pA.hand[0].id], true).length > 0);
+    // Round 1: pA uses their 1 default Double Down (two answers) and wins: +1, like any win.
+    // Double Down costs a point if it fails, so it needs at least 1 point to use.
+    pA.score = 1;
+    assert.ok(room.submitCards(pA.id, [pA.hand[0].id], true, [], [pA.hand[1].id]).length > 0);
     assert.strictEqual(pA.doubleDownCharges, 0);
     assert.ok(room.submitCards(pB.id, [pB.hand[0].id], false).length > 0);
     room.advanceToDeliberation();
@@ -287,7 +289,10 @@ async function runTestSuite() {
     // Now pA has 0 charges and no DOUBLE_DOWN card -> trying Double Down must be rejected
     if (pA.id !== room.currentJudgeId) {
       room.currentBlackCard!.pickCount = 1;
-      assert.strictEqual(room.submitCards(pA.id, [pA.hand[0].id], true).length, 0);
+      assert.strictEqual(
+        room.submitCards(pA.id, [pA.hand[0].id], true, [], [pA.hand[1].id]).length,
+        0,
+      );
     }
   });
 
@@ -312,8 +317,15 @@ async function runTestSuite() {
     nonJudge.powerUps = [ddPu];
 
     room.currentBlackCard!.pickCount = 1;
+    nonJudge.score = 1; // Double Down can cost a point, so it needs one
     // Submitting with isDoubleDown: true automatically consumes DOUBLE_DOWN power-up card!
-    const events = room.submitCards(nonJudge.id, [nonJudge.hand[0].id], true);
+    const events = room.submitCards(
+      nonJudge.id,
+      [nonJudge.hand[0].id],
+      true,
+      [],
+      [nonJudge.hand[1].id],
+    );
     assert.ok(events.length > 0);
     assert.strictEqual(nonJudge.powerUps.some((pu) => pu.id === ddPu.id), false);
     assert.strictEqual(room.submissions.get(nonJudge.id)?.isDoubleDown, true);
@@ -514,8 +526,13 @@ async function runTestSuite() {
     assert.ok(room.judgeCharacterCard);
     assert.strictEqual(room.judgeCharacterCard.roleTarget, 'JUDGE');
 
+    // Villain Mode persona is secret: not in the public ROUND_START, only in the judge's HAND_UPDATE.
     const roundStart = events.find((e) => e.event === 'ROUND_START');
-    assert.ok((roundStart?.payload as any).judgeCharacterCard);
+    assert.strictEqual((roundStart?.payload as any).judgeCharacterCard, null);
+    const judgeHand = events.filter(
+      (e) => e.event === 'HAND_UPDATE' && e.target === room.currentJudgeId,
+    ).pop();
+    assert.strictEqual((judgeHand?.payload as any).assignedCharacterCard?.roleTarget, 'JUDGE');
 
     // Check secret traitor is hidden in toPublicPlayer but present in private HAND_UPDATE
     const publicPlayers = room.getPublicPlayerList();
@@ -708,7 +725,14 @@ async function runTestSuite() {
 
       for (const player of nonJudges) {
         const chosen = player.hand.slice(0, pickCount);
-        const wildOverrides = chosen
+        // Double Down = a second, separate answer (needs ≥1 point, since it can cost one).
+        const useDD =
+          player.doubleDownCharges > 0 &&
+          player.score >= 1 &&
+          player.hand.length >= pickCount * 2 &&
+          r % 4 === 0;
+        const second = useDD ? player.hand.slice(pickCount, pickCount * 2) : [];
+        const wildOverrides = [...chosen, ...second]
           .map((c) => {
             if (c.wildType === 'BLANK') return { cardId: c.id, customText: 'Custom Joke!' };
             if (c.wildType === 'IMPERSONATE') {
@@ -719,12 +743,12 @@ async function runTestSuite() {
           })
           .filter(Boolean) as any[];
 
-        const useDD = player.doubleDownCharges > 0 && r % 4 === 0;
         const ev = room.submitCards(
           player.id,
           chosen.map((c) => c.id),
           useDD,
           wildOverrides,
+          second.map((c) => c.id),
         );
         assert.ok(ev.length > 0, `Round ${r} submission failed for ${player.name}`);
       }
@@ -733,7 +757,7 @@ async function runTestSuite() {
       room.advanceToDeliberation();
       assert.strictEqual(room.phase, GamePhase.DELIBERATION);
 
-      const submissions = Array.from(room.submissions.values());
+      const submissions = room.allSubmissions();
       const chosenSub = submissions[Math.floor(Math.random() * submissions.length)];
       room.judgePickWinner(chosenSub.submissionId);
       if (room.phase === GamePhase.VERDICT_AND_VETO) {

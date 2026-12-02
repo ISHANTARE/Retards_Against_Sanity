@@ -5,6 +5,8 @@ export {
   CardPool,
   shuffle,
   uid,
+  secureToken,
+  DISABLED_POWERUPS,
   drawRandomPowerUp,
   createPowerUpCard,
   createEventCard,

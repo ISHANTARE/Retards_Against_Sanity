@@ -5,10 +5,35 @@
 // Enforces that decks strictly contain Black Cards and White Cards only.
 // =============================================================================
 
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
+import { CreateDeckBodySchema, UpdateDeckBodySchema } from '@ras/shared';
 import { deckService } from '../services/deckService';
 
 export const decksRouter = Router();
+
+/**
+ * Deck writes have no authentication yet (accounts come with the login work),
+ * so anyone could edit or delete anyone's deck. Until then they are switched
+ * off in production unless ALLOW_UNAUTHENTICATED_DECK_WRITES=true.
+ */
+function requireDeckWritesEnabled(_req: Request, res: Response, next: NextFunction) {
+  const allowed =
+    process.env.NODE_ENV !== 'production' ||
+    process.env.ALLOW_UNAUTHENTICATED_DECK_WRITES === 'true';
+  if (!allowed) {
+    res.status(503).json({
+      success: false,
+      error: 'Deck editing is disabled until accounts are available.',
+    });
+    return;
+  }
+  next();
+}
+
+decksRouter.post('/', requireDeckWritesEnabled);
+decksRouter.put('/:id', requireDeckWritesEnabled);
+decksRouter.post('/:id/publish', requireDeckWritesEnabled);
+decksRouter.delete('/:id', requireDeckWritesEnabled);
 
 /** Validates blackCards and whiteCards arrays cleanly. */
 function validateDeckCardArrays(blackCards: unknown, whiteCards: unknown): string | null {
@@ -82,14 +107,11 @@ decksRouter.post('/', async (req: Request, res: Response) => {
   try {
     const {
       name,
-      description,
-      authorId,
-      isPublic,
       blackCards,
       whiteCards,
       customPowerups,
       powerUps,
-    } = req.body;
+    } = req.body ?? {};
 
     if (customPowerups !== undefined || powerUps !== undefined) {
       res.status(400).json({
@@ -111,13 +133,22 @@ decksRouter.post('/', async (req: Request, res: Response) => {
       return;
     }
 
+    // Size and length limits (card text ≤ 300 chars, ≤ 2000 black / 5000 white cards).
+    const parsed = CreateDeckBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ success: false, error: 'Deck exceeds size or length limits' });
+      return;
+    }
+
     const created = await deckService.createDeck({
-      name: name.trim(),
-      description,
-      authorId,
-      isPublic: Boolean(isPublic),
-      blackCards,
-      whiteCards,
+      name: parsed.data.name,
+      description: parsed.data.description,
+      // authorId will come from the logged-in session once accounts exist.
+      // Never trust one sent in the request body.
+      authorId: undefined,
+      isPublic: Boolean(parsed.data.isPublic),
+      blackCards: parsed.data.blackCards,
+      whiteCards: parsed.data.whiteCards,
     });
 
     res.status(201).json({ success: true, deck: created });
@@ -157,6 +188,11 @@ decksRouter.put('/:id', async (req: Request, res: Response) => {
         res.status(400).json({ success: false, error: validationError });
         return;
       }
+    }
+
+    if (!UpdateDeckBodySchema.safeParse(req.body).success) {
+      res.status(400).json({ success: false, error: 'Deck exceeds size or length limits' });
+      return;
     }
 
     const result = await deckService.updateDeck(id, {

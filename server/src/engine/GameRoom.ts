@@ -15,6 +15,7 @@
 // See: docs/GAME_DESIGN_DOCUMENT.md § 3, § 4, § 5
 // =============================================================================
 
+import { randomInt } from 'node:crypto';
 import {
   GamePhase,
   GameMod,
@@ -23,7 +24,9 @@ import {
   PowerUpType,
   EventCardType,
   CharacterCardType,
+  RoomVisibility,
   GAME_DEFAULTS,
+  SETTINGS_LIMITS,
   getStartingPowerUpCount,
   POWERUP_REGISTRY,
 } from '@ras/shared';
@@ -46,10 +49,13 @@ import type {
   GameOverPayload,
   PowerUpTriggeredPayload,
   PowerUpLimitExceededPayload,
+  XRayRevealPayload,
+  WhiteCardChoice,
 } from '@ras/shared';
 import {
   CardPool,
   uid,
+  secureToken,
   drawRandomPowerUp,
   drawRandomEventCard,
   drawRandomCharacterCard,
@@ -90,7 +96,12 @@ export interface InternalPlayer {
   powerUps: PowerUpCard[];
   doubleDownCharges: number;
   gamblerBonusThisRound: boolean;
+  /** A 6th power-up waiting for the player to keep it (burning a slot) or burn it. */
   pendingPowerUpOverflow: PowerUpCard | null;
+  /** Pulled white cards that don't all fit under the hand cap, waiting for a choice. */
+  pendingWhiteChoice: WhiteCardChoice | null;
+  /** Side-deck pulls used this round (SIDE_DECK mod). */
+  sideDeckPullsThisRound: number;
 
   // Per-player tracking
   consecutiveLosses: number;
@@ -114,14 +125,14 @@ function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // No I/O/0/1 for readability
   let code = '';
   for (let i = 0; i < GAME_DEFAULTS.ROOM_CODE_LENGTH; i++) {
-    code += chars.charAt(Math.floor(Math.random() * chars.length));
+    code += chars.charAt(randomInt(chars.length));
   }
   return code;
 }
 
 function defaultSettings(): RoomSettings {
   return {
-    maxRounds: 10,
+    maxRounds: SETTINGS_LIMITS.maxRounds.default,
     maxPlayers: GAME_DEFAULTS.MAX_PLAYERS,
     turnTimerSeconds: GAME_DEFAULTS.DEFAULT_TURN_TIMER,
     defenseTimerSeconds: GAME_DEFAULTS.DEFAULT_DEFENSE_TIMER,
@@ -129,10 +140,26 @@ function defaultSettings(): RoomSettings {
     activeMods: [], // Strictly Vanilla CAH by default!
     enabledPowerUpGroups: ['MODIFIER', 'CHAOS', 'PUNISHMENT'],
     selectedDeckIds: [],
-    visibility: 'PUBLIC' as any,
+    visibility: RoomVisibility.PUBLIC,
     password: undefined,
+    sideDeckCostsPoint: true,
   };
 }
+
+/**
+ * Coerces a numeric setting into [min, max]. Non-finite values (NaN, Infinity,
+ * strings) fall back to the default, so one bad field can't break a room.
+ */
+function clampSetting(
+  value: unknown,
+  limits: { min: number; max: number },
+  fallback: number,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(limits.max, Math.max(limits.min, Math.floor(value)));
+}
+
+const KNOWN_MODS = new Set<string>(Object.values(GameMod));
 
 // =============================================================================
 // GameRoom Class
@@ -153,7 +180,9 @@ export class GameRoom {
   // ── Round State ──────────────────────────────────────────────────────────
   currentBlackCard: BlackCard | null = null;
   currentJudgeId: string | null = null;
-  submissions: Map<string, Submission> = new Map(); // playerId → Submission
+  submissions: Map<string, Submission> = new Map(); // playerId → Submission (first/only answer)
+  /** Double Down: each doubling player's second answer (playerId → Submission). */
+  secondAnswers: Map<string, Submission> = new Map();
   activePlotTwist: PlotTwistType | null = null;
   activeEventCard: EventCard | null = null;
   judgeCharacterCard: CharacterCard | null = null;
@@ -178,6 +207,10 @@ export class GameRoom {
   // ── Defense Attorney state ───────────────────────────────────────────────
   private defenseFinalistIds: [string, string] | null = null;
 
+  // ── AFK judge tracking ───────────────────────────────────────────────────
+  /** When the cards were revealed this round (ms epoch), for the AFK grace period. */
+  private deliberationStartedAt: number | null = null;
+
   // ── People's Court state ─────────────────────────────────────────────────
   private vetoVotes: Map<string, boolean> = new Map();
 
@@ -201,19 +234,33 @@ export class GameRoom {
 
   constructor(settingsOverride?: Partial<RoomSettings>) {
     this.roomCode = generateRoomCode();
-    const merged = {
-      ...defaultSettings(),
-      ...settingsOverride,
-      activeMods: [...(settingsOverride?.activeMods ?? [])],
-    };
+    const defaults = defaultSettings();
+    const merged = { ...defaults, ...settingsOverride };
+    // Socket input is already validated by Zod; this is defence in depth for
+    // any other caller (tests, future admin tools).
     this.settings = {
       ...merged,
-      maxRounds: Math.max(1, Math.floor(merged.maxRounds)),
-      maxPlayers: Math.max(GAME_DEFAULTS.MIN_PLAYERS, Math.floor(merged.maxPlayers)),
-      handSize: Math.max(GAME_DEFAULTS.MIN_HAND_SIZE, Math.floor(merged.handSize)),
-      turnTimerSeconds: Math.max(5, Math.floor(merged.turnTimerSeconds)),
-      defenseTimerSeconds: Math.max(5, Math.floor(merged.defenseTimerSeconds)),
+      activeMods: [...new Set(merged.activeMods ?? [])].filter((m) => KNOWN_MODS.has(m)),
+      maxRounds: clampSetting(merged.maxRounds, SETTINGS_LIMITS.maxRounds, defaults.maxRounds),
+      maxPlayers: clampSetting(merged.maxPlayers, SETTINGS_LIMITS.maxPlayers, defaults.maxPlayers),
+      handSize: clampSetting(merged.handSize, SETTINGS_LIMITS.handSize, defaults.handSize),
+      turnTimerSeconds: clampSetting(
+        merged.turnTimerSeconds,
+        SETTINGS_LIMITS.turnTimerSeconds,
+        defaults.turnTimerSeconds,
+      ),
+      defenseTimerSeconds: clampSetting(
+        merged.defenseTimerSeconds,
+        SETTINGS_LIMITS.defenseTimerSeconds,
+        defaults.defenseTimerSeconds,
+      ),
     };
+  }
+
+  /** Settings safe to send to clients: the room password is never included. */
+  publicSettings(): RoomSettings {
+    const { password: _password, ...rest } = this.settings;
+    return rest;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -231,7 +278,7 @@ export class GameRoom {
   ): { player: InternalPlayer; events: GameEvent[] } {
     const id = uid('p');
     const isHost = this.players.size === 0;
-    const sessionToken = uid('sess');
+    const sessionToken = secureToken();
 
     const player: InternalPlayer = {
       id,
@@ -247,6 +294,8 @@ export class GameRoom {
       doubleDownCharges: 0,
       gamblerBonusThisRound: false,
       pendingPowerUpOverflow: null,
+      pendingWhiteChoice: null,
+      sideDeckPullsThisRound: 0,
       consecutiveLosses: 0,
       handSize: this.settings.handSize,
       strikes: 0,
@@ -267,7 +316,7 @@ export class GameRoom {
         playerId: id,
         sessionToken,
         isHost,
-        roomSettings: this.settings,
+        roomSettings: this.publicSettings(),
         gameState: this.phase,
         players: this.getPublicPlayerList(),
       },
@@ -332,30 +381,22 @@ export class GameRoom {
           this.currentJudgeId = candidate.id;
           candidate.isJudge = true;
           // If candidate had already submitted, return their cards so they judge fairly
-          const candidateSub = this.submissions.get(candidate.id);
-          if (candidateSub) {
-            this.submissions.delete(candidate.id);
-            candidate.hand.push(...candidateSub.whiteCards);
-            events.push({
-              target: candidate.id,
-              event: 'HAND_UPDATE',
-              payload: this.buildHandUpdate(candidate),
-            });
+          this.withdrawSubmission(candidate);
+          // Villain Mode: the secret persona moves to the new judge.
+          if (this.hasMod(GameMod.VILLAIN_MODE) && this.judgeCharacterCard) {
+            player.activeCharacterCard = null;
+            candidate.activeCharacterCard = { ...this.judgeCharacterCard, isSecret: true };
           }
+          events.push({
+            target: candidate.id,
+            event: 'HAND_UPDATE',
+            payload: this.buildHandUpdate(candidate),
+          });
           if (this.currentBlackCard) {
             events.push({
               target: 'all',
               event: 'ROUND_START',
-              payload: {
-                roundNumber: this.currentRound,
-                totalRounds: this.settings.maxRounds,
-                judgePlayerId: this.currentJudgeId,
-                blackCard: this.currentBlackCard,
-                activePlotTwist: this.activePlotTwist,
-                activeEventCard: this.activeEventCard,
-                judgeCharacterCard: this.judgeCharacterCard,
-                powerupsDisabledRoundsLeft: this.empRoundsRemaining,
-              } satisfies RoundStartPayload,
+              payload: this.buildRoundStartPayload(),
             });
           }
         }
@@ -379,12 +420,13 @@ export class GameRoom {
   reconnectPlayer(
     socketId: string,
     reconnectToken: string,
-  ): { player: InternalPlayer; events: GameEvent[] } | null {
+  ): { player: InternalPlayer; events: GameEvent[]; previousSocketId: string } | null {
     const player = Array.from(this.players.values()).find(
       (p) => p.sessionToken === reconnectToken,
     );
     if (!player) return null;
 
+    const previousSocketId = player.socketId;
     player.socketId = socketId;
 
     const events: GameEvent[] = [];
@@ -408,7 +450,7 @@ export class GameRoom {
         playerId: player.id,
         sessionToken: player.sessionToken,
         isHost: player.isHost,
-        roomSettings: this.settings,
+        roomSettings: this.publicSettings(),
         gameState: this.phase,
         players: this.getPublicPlayerList(),
       },
@@ -425,16 +467,7 @@ export class GameRoom {
         events.push({
           target: player.id,
           event: 'ROUND_START',
-          payload: {
-            roundNumber: this.currentRound,
-            totalRounds: this.settings.maxRounds,
-            judgePlayerId: this.currentJudgeId ?? '',
-            blackCard: this.currentBlackCard,
-            activePlotTwist: this.activePlotTwist,
-            activeEventCard: this.activeEventCard,
-            judgeCharacterCard: this.judgeCharacterCard,
-            powerupsDisabledRoundsLeft: this.empRoundsRemaining,
-          } satisfies RoundStartPayload,
+          payload: this.buildRoundStartPayload(),
         });
       }
 
@@ -455,7 +488,7 @@ export class GameRoom {
       });
     }
 
-    return { player, events };
+    return { player, events, previousSocketId };
   }
 
   /**
@@ -564,6 +597,7 @@ export class GameRoom {
   startNextRound(): GameEvent[] {
     this.currentRound++;
     this.submissions.clear();
+    this.secondAnswers.clear();
     this.vetoVotes.clear();
     this.auctionWagers.clear();
     this.judgeFirstPickId = null;
@@ -571,6 +605,7 @@ export class GameRoom {
     this.worstSubmissionId = null;
     this.reverseCardActive = false;
     this.defenseFinalistIds = null;
+    this.deliberationStartedAt = null;
     this.traitorId = null;
     this.activeEventCard = null;
     this.judgeCharacterCard = null;
@@ -622,6 +657,9 @@ export class GameRoom {
       p.isJudge = false;
       p.activeCharacterCard = null;
       p.gamblerBonusThisRound = false;
+      p.sideDeckPullsThisRound = 0;
+      // A keep/discard choice left unanswered last round is settled now.
+      this.autoResolveWhiteChoice(p);
     }
 
     if (
@@ -668,6 +706,11 @@ export class GameRoom {
     if (this.hasMod(GameMod.VILLAIN_MODE) || this.hasMod(GameMod.CHARACTER_CARDS)) {
       this.judgeCharacterCard = drawRandomCharacterCard('JUDGE');
     }
+    // Villain Mode: the persona is SECRET. Only the judge receives it (in their
+    // private HAND_UPDATE); ROUND_START hides it from everyone else.
+    if (this.hasMod(GameMod.VILLAIN_MODE) && judge && this.judgeCharacterCard) {
+      judge.activeCharacterCard = { ...this.judgeCharacterCard, isSecret: true };
+    }
 
     if (this.hasMod(GameMod.THE_TRAITOR)) {
       const nonJudgePlayers = this.getParticipatingPlayers().filter(
@@ -688,7 +731,7 @@ export class GameRoom {
           CharacterCardType.THE_TRAITOR,
         ]);
         p.activeCharacterCard = roleCard;
-        if (roleCard.type === CharacterCardType.THE_GAMBLER) {
+        if (roleCard?.type === CharacterCardType.THE_GAMBLER) {
           p.gamblerBonusThisRound = true;
         }
       }
@@ -729,30 +772,24 @@ export class GameRoom {
         nonJudges[(i + 1) % nonJudges.length].hand = oldHands[i];
       }
     } else if (this.activeEventCard?.type === EventCardType.EXTRA_DRAW) {
+      // Supply Drop: up to 2 bonus cards, never past the hand cap.
       for (const p of nonJudges) {
-        p.hand.push(...this.cardPool.drawWhiteCards(2));
+        const space = Math.max(0, this.maxWhiteCards() - p.hand.length);
+        p.hand.push(...this.cardPool.drawWhiteCards(Math.min(2, space)));
       }
     }
 
-    // ── Transition to PROMPT_REVEAL ──────────────────────────────────────
+    // ── PROMPT_REVEAL → SUBMISSION ───────────────────────────────────────
+    // PROMPT_REVEAL is presentational only (the client animates the slam), so
+    // the server moves straight on to SUBMISSION. Hand updates are built after
+    // the switch so availability flags (e.g. side deck) reflect SUBMISSION.
     this.phase = GamePhase.PROMPT_REVEAL;
-
-    const roundStartPayload: RoundStartPayload = {
-      roundNumber: this.currentRound,
-      totalRounds: this.settings.maxRounds,
-      judgePlayerId: this.currentJudgeId ?? '',
-      blackCard: this.currentBlackCard,
-      activePlotTwist: this.activePlotTwist,
-      activeEventCard: this.activeEventCard,
-      judgeCharacterCard: this.judgeCharacterCard,
-      powerupsDisabledRoundsLeft: this.empRoundsRemaining,
-    };
-
     events.push({
       target: 'all',
       event: 'ROUND_START',
-      payload: roundStartPayload,
+      payload: this.buildRoundStartPayload(),
     });
+    this.phase = GamePhase.SUBMISSION;
 
     // ── Send private hand updates ────────────────────────────────────────
     for (const p of this.players.values()) {
@@ -764,9 +801,6 @@ export class GameRoom {
       });
     }
 
-    // ── Transition to SUBMISSION phase ───────────────────────────────────
-    this.phase = GamePhase.SUBMISSION;
-
     return events;
   }
 
@@ -775,14 +809,65 @@ export class GameRoom {
   // ═══════════════════════════════════════════════════════════════════════════
 
   /**
+   * Validates one answer (the cards for one fill of the black card) and
+   * resolves Wild Cards in it. Returns null if any card is invalid.
+   */
+  private buildAnswer(
+    player: InternalPlayer,
+    cardIds: string[],
+    wildOverrides: WildCardOverride[],
+  ): { cards: WhiteCard[]; overrides: WildCardOverride[] } | null {
+    const cards: WhiteCard[] = [];
+    const overrides: WildCardOverride[] = [];
+
+    for (const cardId of cardIds) {
+      const card = player.hand.find((c) => c.id === cardId);
+      if (!card) return null;
+
+      if (card.wildType === 'BLANK') {
+        const override = wildOverrides.find((o) => o.cardId === cardId);
+        const customText = override?.customText?.trim().slice(0, GAME_DEFAULTS.BLANK_CARD_MAX_LENGTH);
+        if (!customText) return null; // Blank card requires non-empty custom text
+        cards.push({ ...card, text: customText });
+        overrides.push({ cardId, customText });
+      } else if (card.wildType === 'IMPERSONATE') {
+        const override = wildOverrides.find((o) => o.cardId === cardId);
+        const targetId = override?.targetPlayerId;
+        const target = targetId ? this.players.get(targetId) : undefined;
+        if (
+          !target ||
+          target.id === player.id ||
+          target.id === this.currentJudgeId ||
+          target.isEliminated ||
+          target.status !== PlayerStatus.CONNECTED
+        ) {
+          return null; // Impersonate requires a valid non-judge opponent
+        }
+        cards.push({ ...card });
+        overrides.push({ cardId, targetPlayerId: targetId });
+      } else {
+        cards.push(card);
+      }
+    }
+    return { cards, overrides };
+  }
+
+  /**
    * Processes a player's card submission (including Wild Card validation and
-   * Double Down eligibility).
+   * Double Down).
+   *
+   * Double Down (owner rule, 2 Dec 2026): the player submits a SECOND,
+   * separate answer (`doubleDownWhiteCardIds`). Both go to the judge as
+   * independent anonymous entries. A win with either scores the normal +1;
+   * if neither wins, the player loses 1 point. Because it can cost a point,
+   * it needs at least 1 point to use.
    */
   submitCards(
     playerId: string,
     whiteCardIds: string[],
     isDoubleDown: boolean = false,
     wildOverrides: WildCardOverride[] = [],
+    doubleDownWhiteCardIds: string[] = [],
   ): GameEvent[] {
     if (this.phase !== GamePhase.SUBMISSION) return [];
 
@@ -791,57 +876,30 @@ export class GameRoom {
     if (playerId === this.currentJudgeId) return [];
     if (this.submissions.has(playerId)) return [];
 
-    // Validate pick count matches the black card's requirement
+    // Each answer must match the black card's pick count
     const requiredPicks = this.currentBlackCard?.pickCount ?? 1;
     if (whiteCardIds.length !== requiredPicks) return [];
+    const secondIds = isDoubleDown ? doubleDownWhiteCardIds : [];
+    if (isDoubleDown && secondIds.length !== requiredPicks) return [];
 
-    // Ensure no duplicate card IDs in a single submission
-    if (new Set(whiteCardIds).size !== whiteCardIds.length) return [];
+    // No card may be used twice, within or across the two answers
+    const allIds = [...whiteCardIds, ...secondIds];
+    if (new Set(allIds).size !== allIds.length) return [];
 
-    // Validate submitted card IDs exist in hand + resolve BLANK Wild Cards
-    const submittedCards: WhiteCard[] = [];
-    const storedOverrides: WildCardOverride[] = [];
-
-    for (const cardId of whiteCardIds) {
-      const card = player.hand.find((c) => c.id === cardId);
-      if (!card) return [];
-
-      if (card.wildType === 'BLANK') {
-        const override = wildOverrides.find((o) => o.cardId === cardId);
-        const customText = override?.customText?.trim();
-        if (!customText) return []; // Blank card requires non-empty custom text
-        submittedCards.push({
-          ...card,
-          text: customText.slice(0, 180),
-        });
-        storedOverrides.push({ cardId, customText: customText.slice(0, 180) });
-      } else if (card.wildType === 'IMPERSONATE') {
-        const override = wildOverrides.find((o) => o.cardId === cardId);
-        const targetId = override?.targetPlayerId;
-        const target = targetId ? this.players.get(targetId) : undefined;
-        if (
-          !target ||
-          target.id === playerId ||
-          target.id === this.currentJudgeId ||
-          target.isEliminated ||
-          target.status !== PlayerStatus.CONNECTED
-        ) {
-          return []; // Impersonate requires a valid non-judge opponent
-        }
-        submittedCards.push({ ...card });
-        storedOverrides.push({ cardId, targetPlayerId: targetId });
-      } else {
-        submittedCards.push(card);
-      }
-    }
+    const first = this.buildAnswer(player, whiteCardIds, wildOverrides);
+    if (!first) return [];
+    const second = isDoubleDown ? this.buildAnswer(player, secondIds, wildOverrides) : null;
+    if (isDoubleDown && !second) return [];
 
     const events: GameEvent[] = [];
 
-    // ── Double Down validation & consumption ─────────────────────────────
-    // Available if:
-    //   1) Player has remaining default charges (from THE_DOUBLE_DOWN / Gambler / activated card), OR
-    //   2) POWERUPS is active (and not EMP locked) and player holds a DOUBLE_DOWN power-up card.
+    // ── Double Down eligibility & consumption ────────────────────────────
+    // Needs ≥1 point (it can cost one), plus one of:
+    //   1) the Gambler's free Double Down this round, or
+    //   2) a charge (THE_DOUBLE_DOWN mod's free use, or an activated card), or
+    //   3) POWERUPS on (not EMP-jammed) and a DOUBLE_DOWN power-up in the tray.
     if (isDoubleDown) {
+      if (player.score < 1) return [];
       if (player.gamblerBonusThisRound) {
         player.gamblerBonusThisRound = false;
       } else if (player.doubleDownCharges > 0) {
@@ -871,17 +929,20 @@ export class GameRoom {
     }
 
     // Remove submitted cards from hand
-    player.hand = player.hand.filter((c) => !whiteCardIds.includes(c.id));
+    player.hand = player.hand.filter((c) => !allIds.includes(c.id));
+    // Submitting settles any open keep/discard choice (first cards offered are kept).
+    this.autoResolveWhiteChoice(player);
 
-    // Create submission record
-    const submission: Submission = {
+    // Create submission record(s)
+    const makeSubmission = (answer: { cards: WhiteCard[]; overrides: WildCardOverride[] }) => ({
       submissionId: uid('sub'),
       playerId,
-      whiteCards: submittedCards,
+      whiteCards: answer.cards,
       isDoubleDown,
-      ...(storedOverrides.length > 0 ? { wildOverrides: storedOverrides } : {}),
-    };
-    this.submissions.set(playerId, submission);
+      ...(answer.overrides.length > 0 ? { wildOverrides: answer.overrides } : {}),
+    });
+    this.submissions.set(playerId, makeSubmission(first));
+    if (second) this.secondAnswers.set(playerId, makeSubmission(second));
 
     const expectedSubmissions = this.getParticipatingPlayers().filter(
       (p) => p.id !== this.currentJudgeId,
@@ -908,24 +969,69 @@ export class GameRoom {
   }
 
   /**
-   * Side-deck pull: player pays 1 point for 2 extra cards from the communal deck.
-   * When GameMod.POWERUPS is active, pulling from the deck also carries a
-   * luck-based chance of drawing a Power-Up card.
+   * Takes back a player's whole submission (both answers if they doubled
+   * down): cards return to their hand, a spent Double Down is refunded.
    */
+  private withdrawSubmission(player: InternalPlayer): void {
+    const primary = this.submissions.get(player.id);
+    if (!primary) return;
+    const second = this.secondAnswers.get(player.id);
+    for (const sub of [primary, second]) {
+      if (sub) player.hand.push(...this.restoreWildCards(sub.whiteCards));
+    }
+    if (primary.isDoubleDown) player.doubleDownCharges += 1;
+    this.submissions.delete(player.id);
+    this.secondAnswers.delete(player.id);
+  }
+
+  // ── Side Deck (GameMod.SIDE_DECK) ──────────────────────────────────────
+  //
+  // Owner rules (2 Dec 2026):
+  //   • Not part of vanilla: only exists when the SIDE_DECK mod is on.
+  //   • Once per round, during SUBMISSION, before you've submitted. Never the judge.
+  //   • Pulls 2 white cards. Costs 1 point only if the host turned point cost on.
+  //   • White hand cap: if the pulled cards don't all fit, the player chooses
+  //     which to keep (WHITE_CARD_CHOICE → RESOLVE_WHITE_CHOICE).
+  //   • With POWERUPS on, a pull can also yield a power-up (5-slot tray rules).
+
+  /** Most white cards a player may hold at any moment. */
+  maxWhiteCards(): number {
+    return this.settings.handSize + GAME_DEFAULTS.HAND_CAP_EXTRA;
+  }
+
+  /** Whether this player may use the side deck right now. */
+  private canSideDeckDraw(player: InternalPlayer): boolean {
+    if (!this.hasMod(GameMod.SIDE_DECK)) return false;
+    if (this.phase !== GamePhase.SUBMISSION) return false;
+    if (player.isEliminated || player.status !== PlayerStatus.CONNECTED) return false;
+    if (player.id === this.currentJudgeId || this.submissions.has(player.id)) return false;
+    if (player.sideDeckPullsThisRound >= GAME_DEFAULTS.SIDE_DECK_PULLS_PER_ROUND) return false;
+    if (player.pendingWhiteChoice) return false;
+    if (player.hand.length >= this.maxWhiteCards()) return false;
+    if (this.sideDeckCostsPoint() && player.score < GAME_DEFAULTS.SIDE_DECK_COST) return false;
+    return true;
+  }
+
+  private sideDeckCostsPoint(): boolean {
+    return this.settings.sideDeckCostsPoint !== false;
+  }
+
+  /** Side-deck pull: 2 extra white cards (and a power-up roll when POWERUPS is on). */
   sideDeckDraw(playerId: string): GameEvent[] {
-    if (this.phase !== GamePhase.SUBMISSION) return [];
-
     const player = this.players.get(playerId);
-    if (!player || player.isEliminated) return [];
-    if (player.score < GAME_DEFAULTS.SIDE_DECK_COST) return [];
-    if (playerId === this.currentJudgeId) return [];
+    if (!player || !this.canSideDeckDraw(player)) return [];
 
-    player.score -= GAME_DEFAULTS.SIDE_DECK_COST;
-
-    const extraCards = this.cardPool.drawWhiteCards(GAME_DEFAULTS.SIDE_DECK_DRAW_COUNT);
-    player.hand.push(...extraCards);
+    if (this.sideDeckCostsPoint()) {
+      player.score -= GAME_DEFAULTS.SIDE_DECK_COST;
+    }
+    player.sideDeckPullsThisRound += 1;
 
     const events: GameEvent[] = [];
+    this.giveWhiteCards(
+      player,
+      this.cardPool.drawWhiteCards(GAME_DEFAULTS.SIDE_DECK_DRAW_COUNT),
+      events,
+    );
     this.tryPullPowerUpFromDeck(player, events);
 
     events.push({
@@ -933,8 +1039,72 @@ export class GameRoom {
       event: 'HAND_UPDATE',
       payload: this.buildHandUpdate(player),
     });
-
     return events;
+  }
+
+  /**
+   * Adds pulled white cards to a hand, respecting the hand cap. If they don't
+   * all fit, nothing is added yet: the player gets a WHITE_CARD_CHOICE to pick
+   * which ones to keep. If there's no room at all, the cards go to the discard.
+   */
+  private giveWhiteCards(player: InternalPlayer, cards: WhiteCard[], events: GameEvent[]): void {
+    if (cards.length === 0) return;
+    this.autoResolveWhiteChoice(player);
+
+    const space = this.maxWhiteCards() - player.hand.length;
+    if (cards.length <= space) {
+      player.hand.push(...cards);
+      return;
+    }
+    if (space <= 0) {
+      this.cardPool.discardWhiteCards(cards);
+      return;
+    }
+    player.pendingWhiteChoice = { offeredCards: cards, keepCount: space };
+    events.push({
+      target: player.id,
+      event: 'WHITE_CARD_CHOICE',
+      payload: player.pendingWhiteChoice,
+    });
+  }
+
+  /**
+   * The player picks which offered white cards to keep (up to keepCount).
+   * The rest go to the discard pile. Invalid picks are rejected and the choice
+   * stays open.
+   */
+  resolveWhiteChoice(playerId: string, keepCardIds: string[]): GameEvent[] {
+    const player = this.players.get(playerId);
+    const choice = player?.pendingWhiteChoice;
+    if (!player || !choice) return [];
+
+    const offeredIds = new Set(choice.offeredCards.map((c) => c.id));
+    const keepIds = new Set(keepCardIds);
+    if (keepIds.size !== keepCardIds.length) return [];
+    if (keepIds.size > choice.keepCount) return [];
+    if (![...keepIds].every((id) => offeredIds.has(id))) return [];
+
+    player.hand.push(...choice.offeredCards.filter((c) => keepIds.has(c.id)));
+    this.cardPool.discardWhiteCards(choice.offeredCards.filter((c) => !keepIds.has(c.id)));
+    player.pendingWhiteChoice = null;
+
+    return [{ target: player.id, event: 'HAND_UPDATE', payload: this.buildHandUpdate(player) }];
+  }
+
+  /** Settles an unanswered choice by keeping the first offered cards. */
+  private autoResolveWhiteChoice(player: InternalPlayer): void {
+    const choice = player.pendingWhiteChoice;
+    if (!choice) return;
+    player.hand.push(...choice.offeredCards.slice(0, choice.keepCount));
+    this.cardPool.discardWhiteCards(choice.offeredCards.slice(choice.keepCount));
+    player.pendingWhiteChoice = null;
+  }
+
+  /** Throws away an unanswered choice (used when the whole hand is being replaced). */
+  private discardWhiteChoice(player: InternalPlayer): void {
+    if (!player.pendingWhiteChoice) return;
+    this.cardPool.discardWhiteCards(player.pendingWhiteChoice.offeredCards);
+    player.pendingWhiteChoice = null;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -953,9 +1123,10 @@ export class GameRoom {
    */
   advanceToDeliberation(): GameEvent[] {
     this.phase = GamePhase.DELIBERATION;
+    this.deliberationStartedAt = Date.now();
 
     // Resolve any IMPERSONATE Wild Cards using target players' final submissions
-    for (const sub of this.submissions.values()) {
+    for (const sub of this.allSubmissions()) {
       if (!sub.wildOverrides) continue;
       for (const override of sub.wildOverrides) {
         if (!override.targetPlayerId) continue;
@@ -978,14 +1149,14 @@ export class GameRoom {
       }
     }
 
-    const submissionsList = Array.from(this.submissions.values());
-    shuffle(submissionsList);
+    const submissionsList = shuffle(this.allSubmissions());
 
+    // Anonymous: no player IDs and no Double Down flag (two flagged entries
+    // would tell the judge they came from the same player).
     const revealPayload: CardsRevealedPayload = {
       submissions: submissionsList.map((s) => ({
         submissionId: s.submissionId,
         whiteCards: s.whiteCards,
-        isDoubleDown: s.isDoubleDown,
       })),
     };
 
@@ -1038,7 +1209,7 @@ export class GameRoom {
       this.judgeSecondPickId =
         this.defenseFinalistIds.find((id) => id !== submissionId) || null;
     } else {
-      const otherSub = Array.from(this.submissions.values()).find(
+      const otherSub = this.allSubmissions().find(
         (s) => s.submissionId !== submissionId,
       );
       this.judgeSecondPickId = otherSub ? otherSub.submissionId : null;
@@ -1081,6 +1252,38 @@ export class GameRoom {
 
     events.push(...this.resolveVerdict());
     return events;
+  }
+
+  /**
+   * Whether non-judge players may force a random verdict (TRIGGER_AFK_ACTION).
+   * Allowed only once the judge is clearly stalling: either they've dropped
+   * out, or the grace period since the cards were revealed has passed.
+   * Without this, any player could override the judge the instant cards flip.
+   */
+  canForceJudgeAfk(now: number = Date.now()): boolean {
+    if (this.phase !== GamePhase.DELIBERATION) return false;
+    const judge = this.currentJudgeId ? this.players.get(this.currentJudgeId) : undefined;
+    if (!judge || judge.status !== PlayerStatus.CONNECTED) return true;
+    if (this.deliberationStartedAt === null) return false;
+    return now - this.deliberationStartedAt >= GAME_DEFAULTS.JUDGE_AFK_GRACE * 1000;
+  }
+
+  /**
+   * Picks a random winner on the judge's behalf (judge timer expired, or the
+   * table resolved an AFK judge). Respects Defense Attorney finalists.
+   */
+  judgeAutoPick(): GameEvent[] {
+    if (this.phase !== GamePhase.DELIBERATION) return [];
+    const pool = this.defenseFinalistIds
+      ? [...this.defenseFinalistIds]
+      : this.allSubmissions().map((s) => s.submissionId);
+    if (pool.length === 0) {
+      // Nobody submitted: skip the round without awarding anything.
+      if (this.currentBlackCard) this.cardPool.discardBlackCard(this.currentBlackCard);
+      return this.startNextRound();
+    }
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    return this.judgePickWinner(pick);
   }
 
   /**
@@ -1181,7 +1384,7 @@ export class GameRoom {
       );
 
       if (vetoCount >= threshold) {
-        const otherSubs = Array.from(this.submissions.values()).filter(
+        const otherSubs = this.allSubmissions().filter(
           (s) => s.submissionId !== winningSubmissionId,
         );
         if (otherSubs.length > 0) {
@@ -1196,7 +1399,7 @@ export class GameRoom {
       if (this.judgeSecondPickId) {
         winningSubmissionId = this.judgeSecondPickId;
       } else {
-        const otherSubs = Array.from(this.submissions.values()).filter(
+        const otherSubs = this.allSubmissions().filter(
           (s) => s.submissionId !== winningSubmissionId,
         );
         if (otherSubs.length > 0) {
@@ -1207,7 +1410,7 @@ export class GameRoom {
 
     const winningSub = this.findSubmission(winningSubmissionId);
     if (!winningSub) {
-      const firstSub = this.submissions.values().next().value;
+      const firstSub = this.allSubmissions()[0];
       if (!firstSub) return this.startNextRound();
       return this.awardRound(firstSub);
     }
@@ -1225,10 +1428,8 @@ export class GameRoom {
     if (!winner) return this.startNextRound();
 
     // ── Award base point (+ Event / Double Down multipliers) ─────────────
+    // A win is always +1. Double Down improves your odds (two entries), not the payout.
     let pointsAwarded = 1;
-    if (winningSub.isDoubleDown) {
-      pointsAwarded = 2;
-    }
     if (this.activeEventCard?.type === EventCardType.DOUBLE_JEOPARDY) {
       pointsAwarded += 1;
     }
@@ -1236,14 +1437,12 @@ export class GameRoom {
     winner.score += pointsAwarded;
     winner.consecutiveLosses = 0;
 
-    // ── Double Down penalty for non-winners who doubled down ─────────────
+    // ── Double Down penalty: doubled down and neither answer won → −1 ────
     for (const sub of this.submissions.values()) {
-      if (sub.submissionId === winningSub.submissionId) continue;
-      if (sub.isDoubleDown) {
-        const loser = this.players.get(sub.playerId);
-        if (loser) {
-          loser.score = Math.max(0, loser.score - 1);
-        }
+      if (!sub.isDoubleDown || sub.playerId === winningSub.playerId) continue;
+      const loser = this.players.get(sub.playerId);
+      if (loser) {
+        loser.score = Math.max(0, loser.score - 1);
       }
     }
 
@@ -1263,7 +1462,7 @@ export class GameRoom {
     // ── Last Man Standing strike assignment ──────────────────────────────
     if (this.hasMod(GameMod.LAST_MAN_STANDING) && this.worstSubmissionId) {
       const worstSub = this.findSubmission(this.worstSubmissionId);
-      if (worstSub && worstSub.submissionId !== winningSub.submissionId) {
+      if (worstSub && worstSub.playerId !== winningSub.playerId) {
         const worstPlayer = this.players.get(worstSub.playerId);
         if (worstPlayer) {
           worstPlayer.strikes += 1;
@@ -1308,16 +1507,8 @@ export class GameRoom {
     }
 
     // ── Discard submitted white cards & black card back to pool ──────────
-    for (const sub of this.submissions.values()) {
-      // Only discard non-BLANK cards (or restore BLANK wild card shell back into pool)
-      const toDiscard = sub.whiteCards.map((c) =>
-        c.wildType === 'BLANK'
-          ? { ...c, text: 'Blank White Card — Write your own answer' }
-          : c.wildType === 'IMPERSONATE'
-            ? { ...c, text: 'Impersonate Card — Copy another player’s answer' }
-            : c,
-      );
-      this.cardPool.discardWhiteCards(toDiscard);
+    for (const sub of this.allSubmissions()) {
+      this.discardSubmissionCards(sub);
     }
     if (this.currentBlackCard) {
       this.cardPool.discardBlackCard(this.currentBlackCard);
@@ -1393,10 +1584,12 @@ export class GameRoom {
     targetPlayerId?: string,
   ): GameEvent[] {
     if (!this.hasMod(GameMod.POWERUPS)) return [];
-    if (this.empRoundsRemaining > 0) return [];
 
     const player = this.players.get(playerId);
     if (!player || player.isEliminated) return [];
+
+    // EMP jams everyone except Tinfoil Hat wearers (GDD §4.2).
+    if (this.empRoundsRemaining > 0 && player.tinfoilHatRoundsLeft <= 0) return [];
 
     const puIndex = player.powerUps.findIndex((pu) => pu.id === powerUpId);
     if (puIndex === -1) return [];
@@ -1404,6 +1597,7 @@ export class GameRoom {
     const puDef = POWERUP_REGISTRY[puCard.type];
 
     if (!this.isValidPowerUpTiming(puDef.timing)) return [];
+    if (!this.isValidPowerUpTarget(puCard.type, playerId, targetPlayerId)) return [];
 
     // Remove from inventory
     player.powerUps.splice(puIndex, 1);
@@ -1465,6 +1659,7 @@ export class GameRoom {
       }
 
       case PowerUpType.CARD_MULLIGAN: {
+        this.discardWhiteChoice(player);
         this.cardPool.discardWhiteCards(player.hand);
         player.hand = this.cardPool.drawWhiteCards(player.handSize);
         break;
@@ -1476,41 +1671,85 @@ export class GameRoom {
       }
 
       case PowerUpType.NUCLEAR_OPTION: {
+        // Burn every submission back into the pool, then deal fresh hands and
+        // restart the submission phase of the SAME round.
+        for (const sub of this.allSubmissions()) {
+          this.discardSubmissionCards(sub);
+        }
+        // The round restarts, so a spent Double Down is refunded.
+        for (const sub of this.submissions.values()) {
+          if (sub.isDoubleDown) {
+            const p = this.players.get(sub.playerId);
+            if (p) p.doubleDownCharges += 1;
+          }
+        }
         this.submissions.clear();
+        this.secondAnswers.clear();
+        this.auctionWagers.clear();
         for (const p of this.players.values()) {
           if (p.id === this.currentJudgeId || p.isEliminated) continue;
+          this.discardWhiteChoice(p);
           this.cardPool.discardWhiteCards(p.hand);
           p.hand = this.cardPool.drawWhiteCards(p.handSize);
-          events.push({
-            target: p.id,
-            event: 'HAND_UPDATE',
-            payload: this.buildHandUpdate(p),
-          });
+          if (p.id !== playerId) {
+            events.push({
+              target: p.id,
+              event: 'HAND_UPDATE',
+              payload: this.buildHandUpdate(p),
+            });
+          }
         }
         this.phase = GamePhase.SUBMISSION;
+        // Tell every client the round restarted (the socket layer also
+        // restarts the submission timer when it sees the phase change).
+        if (this.currentBlackCard) {
+          events.push({ target: 'all', event: 'ROUND_START', payload: this.buildRoundStartPayload() });
+        }
         break;
       }
 
       case PowerUpType.STEAL_YOUR_ANSWER: {
-        if (!targetPlayerId) break;
-        const target = this.players.get(targetPlayerId);
-        if (!target) break;
+        const target = this.players.get(targetPlayerId!)!;
         if (
           target.tinfoilHatRoundsLeft > 0 ||
           target.activeCharacterCard?.type === CharacterCardType.THE_DIPLOMAT
         ) {
-          break;
+          break; // Blocked by immunity: the card is spent, nothing happens.
         }
 
-        const stolenSub = this.submissions.get(targetPlayerId);
-        if (stolenSub) {
-          this.submissions.delete(targetPlayerId);
-          this.submissions.set(playerId, {
-            ...stolenSub,
-            submissionId: uid('sub'),
-            playerId,
-          });
-        }
+        // Swap the face-down answers. Each player keeps their own Double Down
+        // stake, and both get fresh submission IDs so the swap can't be traced.
+        const thiefSub = this.submissions.get(playerId)!;
+        const victimSub = this.submissions.get(target.id)!;
+        this.submissions.set(playerId, {
+          ...thiefSub,
+          submissionId: uid('sub'),
+          whiteCards: victimSub.whiteCards,
+          wildOverrides: victimSub.wildOverrides,
+        });
+        this.submissions.set(target.id, {
+          ...victimSub,
+          submissionId: uid('sub'),
+          whiteCards: thiefSub.whiteCards,
+          wildOverrides: thiefSub.wildOverrides,
+        });
+        break;
+      }
+
+      case PowerUpType.XRAY_SPECS: {
+        const others = shuffle(
+          this.allSubmissions().filter((s) => s.playerId !== playerId),
+        ).slice(0, 2);
+        events.push({
+          target: playerId,
+          event: 'XRAY_REVEAL',
+          payload: {
+            submissions: others.map((s) => ({
+              submissionId: s.submissionId,
+              whiteCards: s.whiteCards,
+            })),
+          } satisfies XRayRevealPayload,
+        });
         break;
       }
 
@@ -1520,31 +1759,32 @@ export class GameRoom {
       }
 
       case PowerUpType.BLACK_MARKET_PASS: {
-        const extraCards = this.cardPool.drawWhiteCards(
-          GAME_DEFAULTS.SIDE_DECK_DRAW_COUNT,
+        // A free side-deck-sized pull. It's a power-up, so it doesn't need the
+        // SIDE_DECK mod and doesn't use up the once-per-round side-deck pull.
+        this.giveWhiteCards(
+          player,
+          this.cardPool.drawWhiteCards(GAME_DEFAULTS.SIDE_DECK_DRAW_COUNT),
+          events,
         );
-        player.hand.push(...extraCards);
         break;
       }
 
       case PowerUpType.HAND_SHACKLE: {
-        if (!targetPlayerId) break;
-        const target = this.players.get(targetPlayerId);
-        if (!target || target.id === playerId || target.tinfoilHatRoundsLeft > 0) break;
+        const target = this.players.get(targetPlayerId!)!;
+        if (target.tinfoilHatRoundsLeft > 0) break;
         target.handSize = Math.max(GAME_DEFAULTS.MIN_HAND_SIZE, target.handSize - 1);
         break;
       }
 
       case PowerUpType.CONE_OF_SHAME: {
-        if (!targetPlayerId) break;
-        const target = this.players.get(targetPlayerId);
-        if (!target || target.id === playerId || target.tinfoilHatRoundsLeft > 0) break;
+        const target = this.players.get(targetPlayerId!)!;
+        if (target.tinfoilHatRoundsLeft > 0) break;
         target.score = Math.max(0, target.score - 1);
         break;
       }
 
-      case PowerUpType.XRAY_SPECS:
       case PowerUpType.NOPE:
+        // Not implemented yet and never dealt (see DISABLED_POWERUPS).
         break;
     }
 
@@ -1602,6 +1842,8 @@ export class GameRoom {
   ): PowerUpCard | null {
     if (!this.hasMod(GameMod.POWERUPS)) return null;
     if (this.empRoundsRemaining > 0) return null;
+    // One keep/burn decision at a time: never overwrite a pending 6th card.
+    if (player.pendingPowerUpOverflow) return null;
     if (!forceDraw && Math.random() >= GAME_DEFAULTS.POWERUP_DRAW_PROBABILITY) {
       return null;
     }
@@ -1635,8 +1877,9 @@ export class GameRoom {
     if (!player || player.isEliminated) return [];
     if (playerId === this.currentJudgeId) return [];
 
+    if (typeof wager !== 'number' || !Number.isFinite(wager)) return [];
     const clampedWager = Math.min(
-      Math.max(0, wager),
+      Math.max(0, Math.floor(wager)),
       GAME_DEFAULTS.AUCTION_MAX_WAGER,
       player.score,
     );
@@ -1661,8 +1904,83 @@ export class GameRoom {
     return this.getActivePlayers().filter((p) => !p.isEliminated);
   }
 
+  /**
+   * Returns a submission's white cards to the discard pile. Wild cards get
+   * their placeholder text back, so a typed Blank answer doesn't come back
+   * in someone else's hand.
+   */
+  private discardSubmissionCards(sub: Submission): void {
+    this.cardPool.discardWhiteCards(this.restoreWildCards(sub.whiteCards));
+  }
+
+  /** Gives wild cards their placeholder text back (drops typed / copied answers). */
+  private restoreWildCards(cards: WhiteCard[]): WhiteCard[] {
+    return cards.map((c) =>
+      c.wildType === 'BLANK'
+        ? { ...c, text: 'Blank White Card — Write your own answer' }
+        : c.wildType === 'IMPERSONATE'
+          ? { ...c, text: 'Impersonate Card — Copy another player’s answer' }
+          : c,
+    );
+  }
+
+  /** Every answer in play this round, including Double Down second answers. */
+  allSubmissions(): Submission[] {
+    return [...this.submissions.values(), ...this.secondAnswers.values()];
+  }
+
+  /** Current round info, used for ROUND_START broadcasts and resends. */
+  private buildRoundStartPayload(): RoundStartPayload {
+    return {
+      roundNumber: this.currentRound,
+      totalRounds: this.settings.maxRounds,
+      judgePlayerId: this.currentJudgeId ?? '',
+      blackCard: this.currentBlackCard!,
+      activePlotTwist: this.activePlotTwist,
+      activeEventCard: this.activeEventCard,
+      // Villain Mode persona is secret: only the judge gets it (via HAND_UPDATE).
+      judgeCharacterCard: this.hasMod(GameMod.VILLAIN_MODE) ? null : this.judgeCharacterCard,
+      powerupsDisabledRoundsLeft: this.empRoundsRemaining,
+    };
+  }
+
+  /**
+   * Checks a targeted power-up's target BEFORE the card is consumed, so a
+   * mis-tap (no target, yourself, the judge, a player who isn't here) costs
+   * nothing. Immunity (Tinfoil Hat / Diplomat) is NOT checked here: hitting
+   * an immune player still uses up the card, which is the counterplay.
+   */
+  private isValidPowerUpTarget(
+    type: PowerUpType,
+    playerId: string,
+    targetPlayerId: string | undefined,
+  ): boolean {
+    const needsOpponent =
+      type === PowerUpType.STEAL_YOUR_ANSWER ||
+      type === PowerUpType.HAND_SHACKLE ||
+      type === PowerUpType.CONE_OF_SHAME;
+    if (needsOpponent) {
+      if (!targetPlayerId || targetPlayerId === playerId) return false;
+      const target = this.players.get(targetPlayerId);
+      if (!target || target.isEliminated) return false;
+    }
+    if (type === PowerUpType.STEAL_YOUR_ANSWER) {
+      // Both sides need a face-down submission to swap.
+      return this.submissions.has(targetPlayerId!) && this.submissions.has(playerId);
+    }
+    if (type === PowerUpType.BLACK_MARKET_PASS) {
+      // Don't burn the pass on a full hand (it would give nothing).
+      const player = this.players.get(playerId);
+      return Boolean(player && player.hand.length < this.maxWhiteCards());
+    }
+    if (type === PowerUpType.XRAY_SPECS) {
+      return this.allSubmissions().some((s) => s.playerId !== playerId);
+    }
+    return true;
+  }
+
   private findSubmission(submissionId: string): Submission | undefined {
-    for (const sub of this.submissions.values()) {
+    for (const sub of this.allSubmissions()) {
       if (sub.submissionId === submissionId) return sub;
     }
     return undefined;
@@ -1702,7 +2020,9 @@ export class GameRoom {
       doubleDownCharges:
         player.doubleDownCharges + (player.gamblerBonusThisRound ? 1 : 0),
       assignedCharacterCard: player.activeCharacterCard,
-      sideDeckDrawAvailable: player.score >= GAME_DEFAULTS.SIDE_DECK_COST,
+      sideDeckDrawAvailable: this.canSideDeckDraw(player),
+      pendingWhiteChoice: player.pendingWhiteChoice,
+      pendingPowerUp: player.pendingPowerUpOverflow,
     };
   }
 
@@ -1735,7 +2055,7 @@ export class GameRoom {
       roomCode: this.roomCode,
       hostPlayerId:
         Array.from(this.players.values()).find((p) => p.isHost)?.id ?? '',
-      settings: this.settings,
+      settings: this.publicSettings(),
       players: this.getPublicPlayerList(),
       phase: this.phase,
       currentRound: this.currentRound,

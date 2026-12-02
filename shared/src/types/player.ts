@@ -47,6 +47,17 @@ export interface PlayerHand {
   doubleDownCharges: number;
   /** Assigned Character Card (includes secret roles like The Traitor). */
   assignedCharacterCard: CharacterCard | null;
-  /** False if the player has 0 points (can't afford the 1-pt side-deck cost). */
+  /** True if a side-deck pull is allowed right now (mod on, unused this round, affordable, hand not full). */
   sideDeckDrawAvailable: boolean;
+  /** Pulled white cards waiting for the player to pick which to keep (hand cap reached). */
+  pendingWhiteChoice: WhiteCardChoice | null;
+  /** A 6th power-up waiting to be kept (burning a slot) or burned. */
+  pendingPowerUp: PowerUpCard | null;
+}
+
+/** Pulled white cards that don't all fit under the hand cap. */
+export interface WhiteCardChoice {
+  offeredCards: WhiteCard[];
+  /** How many of the offered cards the player may keep. */
+  keepCount: number;
 }

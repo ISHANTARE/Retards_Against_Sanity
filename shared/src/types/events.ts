@@ -16,7 +16,7 @@ import type {
   WildCardOverride,
   Submission,
 } from './cards';
-import type { Player } from './player';
+import type { Player, WhiteCardChoice } from './player';
 import type { RoomSettings } from './rooms';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -51,8 +51,13 @@ export interface JoinRoomPayload {
  */
 export interface SubmitCardPayload {
   whiteCardIds: string[];
-  /** True if the player activated Double Down for this submission. */
+  /** True if the player is using Double Down (submitting a second, separate answer). */
   isDoubleDown: boolean;
+  /**
+   * Double Down only: the cards for the second answer (same count as the black
+   * card's pick). Both answers are judged as separate anonymous entries.
+   */
+  doubleDownWhiteCardIds?: string[];
   /** Present when submitting Wild White Cards (BLANK / IMPERSONATE). */
   wildOverrides?: WildCardOverride[];
 }
@@ -106,7 +111,22 @@ export interface TriggerAfkActionPayload {
   action: AfkAction;
 }
 
-/** Chat message within a room. */
+/** Client → server: send a chat message. Identity and timestamp are added by the server. */
+export interface SendChatPayload {
+  message: string;
+}
+
+/** Keep these pulled white cards (the rest are discarded). See WHITE_CARD_CHOICE. */
+export interface ResolveWhiteChoicePayload {
+  keepCardIds: string[];
+}
+
+/** The Auction mod: wager points on your own submission during INTERCEPTION. */
+export interface PlaceWagerPayload {
+  wager: number;
+}
+
+/** Server → client: a chat message, built server-side (cannot be spoofed). */
 export interface ChatMessagePayload {
   playerId: string;
   playerName: string;
@@ -179,10 +199,18 @@ export interface HandUpdatePayload {
   powerUps: PowerUpCard[];
   /** Remaining Double Down charges available to this player. */
   doubleDownCharges: number;
-  /** Assigned Character Card for this player (including secret Traitor role). */
+  /** Assigned Character Card for this player (secret Traitor role, or the judge's Villain persona). */
   assignedCharacterCard: CharacterCard | null;
+  /** True if a side-deck pull is allowed right now. */
   sideDeckDrawAvailable: boolean;
+  /** Pulled white cards awaiting a keep/discard choice (hand cap reached). */
+  pendingWhiteChoice: WhiteCardChoice | null;
+  /** A 6th power-up awaiting a keep/burn choice (tray full). */
+  pendingPowerUp: PowerUpCard | null;
 }
+
+/** Private: pulled white cards don't all fit under the hand cap. Answer with RESOLVE_WHITE_CHOICE. */
+export type WhiteCardChoicePayload = WhiteCardChoice;
 
 /** Broadcast: acknowledges a submission without revealing the card content. */
 export interface SubmissionReceivedPayload {
@@ -196,10 +224,10 @@ export interface SubmissionReceivedPayload {
  * Player identity is hidden during deliberation and revealed after winner pick.
  */
 export interface CardsRevealedPayload {
+  /** Anonymous: no player IDs, no Double Down flag. A doubling player has two entries here. */
   submissions: Array<{
     submissionId: string;
     whiteCards: WhiteCard[];
-    isDoubleDown: boolean;
   }>;
 }
 
@@ -274,6 +302,11 @@ export interface PlayerReconnectedPayload {
   status: 'SPECTATING_UNTIL_NEXT_ROUND';
 }
 
+/** Private: X-Ray Specs result — up to 2 face-down submissions, sent only to the user. */
+export interface XRayRevealPayload {
+  submissions: Array<{ submissionId: string; whiteCards: WhiteCard[] }>;
+}
+
 /** Private: an error occurred (invalid action, bad room code, etc.). */
 export interface ErrorPayload {
   code: string;
@@ -301,7 +334,9 @@ export interface ClientToServerEvents {
   JUDGE_PICK_FINALISTS: (payload: JudgePickFinalistsPayload) => void;
   CAST_VETO_VOTE: (payload: CastVetoVotePayload) => void;
   TRIGGER_AFK_ACTION: (payload: TriggerAfkActionPayload) => void;
-  CHAT_MESSAGE: (payload: ChatMessagePayload) => void;
+  CHAT_MESSAGE: (payload: SendChatPayload) => void;
+  PLACE_WAGER: (payload: PlaceWagerPayload) => void;
+  RESOLVE_WHITE_CHOICE: (payload: ResolveWhiteChoicePayload) => void;
 }
 
 /** Events emitted by the server, received by the client. */
@@ -321,6 +356,8 @@ export interface ServerToClientEvents {
   ROUND_END: (payload: RoundEndPayload) => void;
   GAME_OVER: (payload: GameOverPayload) => void;
   PLAYER_RECONNECTED: (payload: PlayerReconnectedPayload) => void;
+  XRAY_REVEAL: (payload: XRayRevealPayload) => void;
+  WHITE_CARD_CHOICE: (payload: WhiteCardChoicePayload) => void;
   ERROR: (payload: ErrorPayload) => void;
   CHAT_MESSAGE: (payload: ChatMessagePayload) => void;
 }

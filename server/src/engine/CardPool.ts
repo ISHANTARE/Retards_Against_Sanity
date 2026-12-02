@@ -8,6 +8,7 @@
 // This module is pure logic — no I/O, no Socket.io, no Prisma imports.
 // =============================================================================
 
+import { randomBytes } from 'node:crypto';
 import {
   POWERUP_REGISTRY,
   EVENT_CARD_REGISTRY,
@@ -42,12 +43,28 @@ export function shuffle<T>(array: T[]): T[] {
 
 // ─── Unique ID Generator ────────────────────────────────────────────────────
 
-let _idCounter = 0;
-
-/** Generates a simple unique ID for in-memory game objects. */
+/**
+ * Generates an unguessable ID for in-memory game objects (96 random bits).
+ * IDs are broadcast to clients, so they must not encode time or order:
+ * sequential IDs used to reveal who submitted which card.
+ */
 export function uid(prefix: string = 'id'): string {
-  return `${prefix}_${Date.now().toString(36)}_${(++_idCounter).toString(36)}`;
+  return `${prefix}_${randomBytes(12).toString('base64url')}`;
 }
+
+/** Generates a secret session token (256 random bits) for reconnects. */
+export function secureToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+// ─── Power-ups not yet implemented ──────────────────────────────────────────
+
+/**
+ * Power-ups whose effect isn't built yet. They are never dealt, so players
+ * can't waste a turn on a card that does nothing.
+ * NOPE! needs a reaction-window system (see docs/REVIEW_NOTES.md §2.1).
+ */
+export const DISABLED_POWERUPS: ReadonlySet<PowerUpType> = new Set([PowerUpType.NOPE]);
 
 // ─── CardPool Class ──────────────────────────────────────────────────────────
 
@@ -196,7 +213,7 @@ export function createPowerUpCard(type: PowerUpType): PowerUpCard {
  * (MODIFIER, CHAOS, PUNISHMENT).
  */
 export function drawRandomPowerUp(enabledGroups?: PowerUpGroup[]): PowerUpCard {
-  const allDefs = Object.values(POWERUP_REGISTRY);
+  const allDefs = Object.values(POWERUP_REGISTRY).filter((d) => !DISABLED_POWERUPS.has(d.type));
   const eligible =
     enabledGroups && enabledGroups.length > 0
       ? allDefs.filter((d) => enabledGroups.includes(d.group))
@@ -241,14 +258,18 @@ export function createCharacterCard(type: CharacterCardType): CharacterCard {
   };
 }
 
-/** Draws a random CharacterCard matching the target role ('JUDGE' | 'PLAYER'). */
+/**
+ * Draws a random CharacterCard matching the target role ('JUDGE' | 'PLAYER').
+ * Returns null if every candidate is excluded.
+ */
 export function drawRandomCharacterCard(
   roleTarget: 'JUDGE' | 'PLAYER',
   excludeTypes: CharacterCardType[] = [],
-): CharacterCard {
+): CharacterCard | null {
   const candidates = Object.values(CHARACTER_CARD_REGISTRY).filter(
     (c) => c.roleTarget === roleTarget && !excludeTypes.includes(c.type),
   );
+  if (candidates.length === 0) return null;
   const picked = candidates[Math.floor(Math.random() * candidates.length)];
   return createCharacterCard(picked.type);
 }
