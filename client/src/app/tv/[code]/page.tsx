@@ -14,7 +14,7 @@ import QRCode from 'qrcode';
 import type { TableSnapshot } from '@ras/shared';
 import { GAME_DEFAULTS, MOD_REGISTRY, POWERUP_REGISTRY, PlayerStatus } from '@ras/shared';
 import { motion } from 'motion/react';
-import { BangerStamp, BlackCard, WhiteCard, WinnerStamp } from '@/components/cards';
+import { BangerStamp, BlackCard, WhiteCard, WinnerStamp, tiltFor } from '@/components/cards';
 import { ConnectionNotice, TimerPill } from '@/components/ui';
 import { PrefsControl } from '@/components/PrefsControl';
 import { useTableEffects } from '@/hooks/useTableEffects';
@@ -66,7 +66,7 @@ export default function TvPage() {
   } else if (error?.code === 'WRONG_PASSWORD') {
     body = (
       <form
-        className="w-full max-w-md rounded-2xl bg-table-deep p-6"
+        className="w-full max-w-md panel p-6"
         onSubmit={(e) => {
           e.preventDefault();
           enterScreen(code, password);
@@ -122,7 +122,7 @@ function TvTable({ table }: { table: TableSnapshot }) {
       <div className="flex min-h-dvh flex-col">
         <ConnectionNotice />
         <header className="flex flex-wrap items-center gap-x-6 gap-y-2 border-b-2 border-table-ink bg-table-deep px-6 py-4 sm:px-10">
-          <span className="text-xl font-black uppercase [font-stretch:125%] sm:text-2xl">
+          <span className="misprint text-xl font-black uppercase [font-stretch:125%] sm:text-2xl">
             Retards Against Sanity
           </span>
           <span className="text-xl font-bold tracking-[0.15em] text-mist">{table.roomCode}</span>
@@ -212,12 +212,14 @@ function TvLobby({ table }: { table: TableSnapshot }) {
           {table.players.map((p) => (
             <li
               key={p.id}
-              className={`rounded-xl bg-paper px-5 py-3 text-2xl font-black text-ink card-shadow ${
-                p.status === PlayerStatus.DISCONNECTED ? 'opacity-50' : ''
-              }`}
+              className={`nametag min-w-44 ${p.status === PlayerStatus.DISCONNECTED ? 'opacity-50' : ''}`}
+              style={{ transform: `rotate(${tiltFor(p.id, 2.5)}deg)` }}
             >
-              {p.name}
-              {p.isHost && <span className="ml-2 text-base font-bold text-table">host</span>}
+              <span className="nametag-band px-4 py-1 text-sm">Hello, my name is</span>
+              <span className="marker block px-5 pb-3 pt-2 text-3xl">
+                {p.name}
+                {p.isHost && <span className="ml-2 font-sans text-base font-bold text-pop">host</span>}
+              </span>
             </li>
           ))}
         </ul>
@@ -325,7 +327,7 @@ function TvPhase({ table }: { table: TableSnapshot }) {
                 }`}
               >
                 {submitted.has(p.id) ? '✓ ' : ''}
-                {p.name}
+                <span className="marker">{p.name}</span>
               </li>
             ))}
           </ul>
@@ -369,7 +371,17 @@ function TvPhase({ table }: { table: TableSnapshot }) {
       const streak = r ? (table.players.find((p) => p.id === r.winnerPlayerId)?.winStreak ?? 0) : 0;
       return (
         <>
-          <Headline title={r ? `${r.winnerName} takes the round.` : 'Round over.'}>
+          <Headline
+            title={
+              r ? (
+                <>
+                  <span className="marker text-[1.15em] text-sticker">{r.winnerName}</span> takes the round.
+                </>
+              ) : (
+                'Round over.'
+              )
+            }
+          >
             {table.round >= table.totalRounds ? 'That was the last round.' : 'Next round starting…'}
           </Headline>
           {r && streak >= 2 && (
@@ -378,7 +390,7 @@ function TvPhase({ table }: { table: TableSnapshot }) {
             </p>
           )}
           {r?.traitor && (
-            <p className="mx-auto mt-4 max-w-2xl rounded-2xl bg-table-deep px-6 py-3 text-center text-2xl font-semibold">
+            <p className="mx-auto mt-4 max-w-2xl panel px-6 py-3 text-center text-2xl font-semibold">
               🕵️ The Traitor was {r.traitor.playerName}.{' '}
               {r.traitor.caught ? 'Caught! −1 point.' : 'They got away with it: +1 point.'}
             </p>
@@ -397,7 +409,7 @@ function TvPhase({ table }: { table: TableSnapshot }) {
   }
 }
 
-function Headline({ title, children }: { title: string; children: React.ReactNode }) {
+function Headline({ title, children }: { title: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="text-center" aria-live="polite">
       <p className="text-4xl font-black [font-stretch:112%]">{title}</p>
@@ -494,7 +506,7 @@ function TvScoreboard({ table }: { table: TableSnapshot }) {
             key={p.id}
             className={`flex items-center gap-3 text-xl ${p.status === PlayerStatus.DISCONNECTED ? 'opacity-50' : ''}`}
           >
-            <span className="min-w-0 flex-1 truncate font-bold">
+            <span className="marker min-w-0 flex-1 truncate text-2xl">
               {p.name}
               {p.hasCone && <span title="Wearing the Cone of Shame"> 📣</span>}
             </span>
@@ -534,7 +546,7 @@ function TvGameOver({ table }: { table: TableSnapshot }) {
   return (
     <div className="mx-auto max-w-4xl text-center">
       <p className="text-3xl font-semibold text-mist">Game over</p>
-      <h1 className="mt-3 text-[clamp(3.5rem,10vw,8rem)] font-black leading-[0.95] text-sticker [font-stretch:125%]">
+      <h1 className="misprint mt-3 text-[clamp(3.5rem,10vw,8rem)] font-black leading-[0.95] [font-stretch:125%]">
         {winners.length > 1 ? 'It’s a tie' : `${winners[0]?.playerName ?? 'Nobody'} wins`}
       </h1>
       {winners.length > 1 && (

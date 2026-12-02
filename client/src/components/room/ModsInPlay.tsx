@@ -60,7 +60,7 @@ export function PowerUpTray({ snap }: { snap: GameStateSnapshot }) {
   );
 
   return (
-    <section aria-label="Your power-ups" className="mt-6 rounded-2xl bg-table-deep p-4">
+    <section aria-label="Your power-ups" className="mt-6 panel p-4">
       <h2 className="font-black [font-stretch:112%]">
         Power-ups <span className="font-semibold text-mist">{cards.length}/5</span>
       </h2>

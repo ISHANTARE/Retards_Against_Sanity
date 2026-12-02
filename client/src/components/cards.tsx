@@ -87,7 +87,7 @@ export function BlackCard({
   const tilt = tiltFor(id, 1.6);
   return (
     <div
-      className={`card-shadow relative flex flex-col justify-between rounded-2xl bg-ink text-paper ${
+      className={`card-shadow ink-grain relative flex flex-col justify-between rounded-2xl bg-ink text-paper ${
         size === 'xl'
           ? 'min-h-80 w-full max-w-3xl p-8 sm:p-10'
           : size === 'lg'
@@ -164,7 +164,7 @@ export function WhiteCard({
   label,
 }: WhiteCardProps) {
   const tilt = tiltFor(id);
-  const lifted = selected ? 'translateY(-14px)' : '';
+  const lifted = selected ? 'translateY(-16px)' : '';
   const body = (
     <>
       <span
@@ -182,13 +182,15 @@ export function WhiteCard({
       </span>
     </>
   );
-  const className = `card-shadow relative flex flex-col justify-between rounded-xl bg-paper text-ink transition-transform duration-150 motion-reduce:transition-none ${
+  const className = `card-shadow paper-grain relative flex flex-col justify-between rounded-xl bg-paper text-ink transition-transform duration-150 motion-reduce:transition-none ${
     size === 'md' ? 'min-h-40 w-full p-4' : 'min-h-32 w-full p-3.5'
-  } ${selected ? 'outline-[3px] outline-sticker outline-solid' : ''} ${
+  } ${selected ? 'outline-[4px] outline-sticker outline-solid' : ''} ${
     winner ? 'outline-[4px] outline-sticker outline-solid' : ''
   }`;
   const style = {
     transform: `perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) ${lifted} rotate(${tilt}deg)`,
+    // A picked card is pulled out of the hand: lifted, with the pink pass under it.
+    ...(selected ? { boxShadow: '6px 8px 0 var(--color-pop)' } : {}),
   };
 
   if (!onSelect) {

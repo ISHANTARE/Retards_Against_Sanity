@@ -195,7 +195,17 @@ function PhaseBody({
       const last = snap.round >= snap.totalRounds;
       return (
         <>
-          <Status title={r ? `${r.winnerName} takes the round.` : 'Round over.'}>
+          <Status
+            title={
+              r ? (
+                <>
+                  <span className="marker text-[1.15em] text-sticker">{r.winnerName}</span> takes the round.
+                </>
+              ) : (
+                'Round over.'
+              )
+            }
+          >
             {last ? 'That was the last round. Final scores coming up.' : 'Next round starting…'}
           </Status>
           {r && streak >= 2 && (
@@ -225,7 +235,7 @@ function PhaseBody({
   }
 }
 
-function Status({ title, children }: { title: string; children: React.ReactNode }) {
+function Status({ title, children }: { title: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="mx-auto mt-4 max-w-md text-center" aria-live="polite">
       <p className="text-2xl font-black [font-stretch:112%]">{title}</p>
@@ -410,11 +420,11 @@ function Hand({ snap }: { snap: GameStateSnapshot }) {
       </ul>
 
       {/* Pinned to the bottom of the screen so it's reachable without scrolling past the hand. */}
-      <div className="sticky bottom-0 z-20 -mx-5 mt-6 flex justify-center bg-gradient-to-t from-table via-table/95 to-transparent px-5 pb-5 pt-10 sm:-mx-8 sm:px-8">
-        <div className="flex w-full max-w-xs flex-col items-center gap-2">
+      <div className="pointer-events-none sticky bottom-0 z-20 mt-8 flex justify-center pb-5 pt-4">
+        <div className="pointer-events-auto flex w-full max-w-xs flex-col items-center gap-2">
           <button
             type="button"
-            className="btn btn-primary w-full text-lg"
+            className="btn btn-primary w-full py-4 text-lg"
             disabled={!ready}
             onClick={play}
           >
@@ -425,7 +435,7 @@ function Hand({ snap }: { snap: GameStateSnapshot }) {
                 : `Play ${pick} cards`}
           </button>
           {ready && (
-            <p className="text-sm text-mist [@media(pointer:fine)]:hidden">
+            <p className="rounded-full bg-table-ink/90 px-3 py-1 text-sm text-mist [@media(pointer:fine)]:hidden">
               …or flick your card up to play it.
             </p>
           )}

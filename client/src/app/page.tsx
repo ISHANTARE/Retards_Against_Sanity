@@ -1,8 +1,9 @@
 'use client';
 
 // =============================================================================
-// Home: the wordmark and a hand already on the table, then two ways in:
-// start a room or join one by code. Public rooms are listed below.
+// Home: a party flyer. The misprinted wordmark and a hand already dealt, then
+// your name tag, then the two ways in, as cards on the table: start a room
+// (black) or join one by code (white). Public rooms are listed below.
 // =============================================================================
 
 import { useEffect, useState } from 'react';
@@ -10,7 +11,7 @@ import { useRouter } from 'next/navigation';
 import type { PublicRoomSummary } from '@ras/shared';
 import { useServerHealth } from '@/hooks/useServerHealth';
 import { BlackCard, WhiteCard } from '@/components/cards';
-import { ErrorBanner } from '@/components/ui';
+import { ErrorBanner, NameTag } from '@/components/ui';
 import { SERVER_URL, createRoom, normalizeCode, useGame } from '@/lib/game-client';
 import { loadName } from '@/lib/session';
 
@@ -20,6 +21,13 @@ const EXIT_MESSAGES = {
   'room-closed': 'That room has closed. The server may have restarted, or everyone left. Start a new room to keep playing.',
   'server-restarting': 'The game server restarted, so your game ended. Give it a minute, then start a new room.',
 } as const;
+
+/** The hand fanned out on the home page. */
+const FAN = [
+  { id: 'fan-1', text: 'My group chat’s worst ideas.' },
+  { id: 'fan-2', text: 'Aggressively mid vibes.' },
+  { id: 'fan-3', text: 'A disappointing birthday party.' },
+];
 
 export default function HomePage() {
   const router = useRouter();
@@ -65,11 +73,11 @@ export default function HomePage() {
   const online = health.status === 'online';
 
   return (
-    <main className="mx-auto max-w-5xl px-5 pb-16 pt-10 sm:px-8 sm:pt-14">
+    <main className="mx-auto max-w-6xl overflow-x-clip px-5 pb-16 pt-8 sm:px-8 sm:pt-12">
       <ErrorBanner />
 
       {snapshot && !creating && (
-        <p className="mb-6 flex flex-wrap items-center gap-3 rounded-xl bg-table-deep p-4 font-semibold">
+        <p className="panel mb-6 flex flex-wrap items-center gap-3 p-4 font-semibold">
           You’re still in room {snapshot.roomCode}.
           <button
             type="button"
@@ -82,88 +90,109 @@ export default function HomePage() {
       )}
 
       {exitReason && (
-        <p className="mb-6 rounded-xl bg-table-deep p-4 font-semibold" role="status">
+        <p className="panel mb-6 p-4 font-semibold" role="status">
           {EXIT_MESSAGES[exitReason]}
         </p>
       )}
 
-      {/* ── The wordmark and a hand on the table ───────────────────────── */}
-      <div className="grid items-center gap-10 md:grid-cols-[1.15fr_1fr]">
-        <h1 className="select-none text-[clamp(2.7rem,9vw,5.6rem)] font-black uppercase leading-[0.86] tracking-tight [font-stretch:125%]">
-          Retards
-          <br />
-          <span className="text-sticker">against</span>
-          <br />
-          sanity
-        </h1>
-        <div className="relative mx-auto w-full max-w-sm pb-10 sm:pb-12" aria-hidden="true">
-          <BlackCard
-            id="home-prompt"
-            text="Tonight's entertainment is brought to you by _______."
-            pickCount={1}
-            size="md"
-          />
-          <div className="absolute -bottom-2 right-0 w-[58%] sm:-right-6">
-            <WhiteCard id="home-answer-2" text="My group chat's worst ideas." size="sm" />
+      {/* ── The flyer: wordmark and a hand already dealt ───────────────── */}
+      <div className="grid items-center gap-x-10 gap-y-8 sm:gap-y-12 lg:grid-cols-[minmax(0,1.3fr)_minmax(21rem,1fr)]">
+        <div>
+          <h1 className="misprint select-none text-[clamp(3.1rem,12vw,7rem)] lg:text-[clamp(4rem,8.2vw,6.6rem)] font-black uppercase leading-[0.84] tracking-[-0.01em] [font-stretch:125%]">
+            Retards
+            <br />
+            against
+            <br />
+            sanity
+          </h1>
+          <p className="mt-7 max-w-md text-lg leading-relaxed text-mist">
+            A free party card game for terrible people. Everyone plays on their own phone; one person judges
+            each round.
+          </p>
+        </div>
+
+        <div className="group relative mx-auto h-[15.5rem] w-full max-w-[18rem] sm:h-[21rem] sm:max-w-[24rem]" aria-hidden="true">
+          {/* A hand held from below: the cards pivot around a point under the table edge. */}
+          {FAN.map((c, i) => (
+            <div
+              key={c.id}
+              className="absolute bottom-2 left-[40%] w-[46%] origin-[50%_230%] transition-transform duration-300 ease-out motion-reduce:transition-none"
+              style={{ transform: `rotate(${(i - 1) * 16}deg)` }}
+            >
+              <div className="transition-transform duration-300 ease-out group-hover:-translate-y-4 motion-reduce:transition-none">
+                <WhiteCard id={c.id} text={c.text} size="sm" />
+              </div>
+            </div>
+          ))}
+          <div className="absolute left-0 top-0 w-[66%] -rotate-6">
+            <BlackCard
+              id="home-prompt"
+              text="Tonight’s entertainment is brought to you by _______."
+              pickCount={1}
+              size="md"
+            />
           </div>
         </div>
       </div>
 
-      <p className="mt-8 max-w-xl text-lg text-mist">
-        A free party card game for terrible people. Everyone plays on their own phone or laptop.
-      </p>
+      {/* ── Your name tag ──────────────────────────────────────────────── */}
+      <section className="mt-14 sm:mt-16" aria-label="Play">
+        <NameTag id="name" value={name} onChange={setName} className="mx-auto max-w-sm -rotate-1 sm:mx-0" />
+        {!trimmedName && (
+          <p className="mt-3 text-center text-mist sm:text-left">Write your name, then pick a way in.</p>
+        )}
 
-      {/* ── Ways in ────────────────────────────────────────────────────── */}
-      <section className="mt-10 rounded-2xl bg-table-deep p-5 sm:p-7" aria-label="Play">
-        <label htmlFor="name" className="mb-2 block font-bold">
-          Your name
-        </label>
-        <input
-          id="name"
-          className="field max-w-sm"
-          value={name}
-          maxLength={24}
-          autoComplete="nickname"
-          placeholder="What should everyone call you?"
-          onChange={(e) => setName(e.target.value)}
-        />
-
-        <div className="mt-6 grid gap-6 md:grid-cols-2">
-          <div>
-            <h2 className="text-xl font-black [font-stretch:112%]">Start a room</h2>
-            <p className="mt-1 text-mist">You’ll host. Pick decks and invite friends from the lobby.</p>
-            <button
-              type="button"
-              className="btn btn-primary mt-4"
-              disabled={!trimmedName || !online || pending}
-              onClick={() => {
-                setCreating(true);
-                createRoom(trimmedName);
-              }}
-            >
-              {pending ? 'Creating room…' : 'Create room'}
-            </button>
+        {/* ── The two ways in, as cards on the table ─────────────────── */}
+        <div className="mt-10 grid gap-8 md:grid-cols-2 md:gap-10">
+          <div className="card-shadow ink-grain flex min-h-60 flex-col justify-between rounded-2xl bg-ink p-6 text-paper sm:-rotate-1 sm:p-7">
+            <div>
+              <h2 className="text-[1.7rem] font-black leading-tight [font-stretch:112%]">Start a room</h2>
+              <p className="mt-2 max-w-xs text-paper/70">
+                You’ll host: pick the decks and mods, then send friends the code.
+              </p>
+            </div>
+            <div className="mt-6 flex items-end justify-between gap-4">
+              <button
+                type="button"
+                className="btn btn-primary text-lg"
+                disabled={!trimmedName || !online || pending}
+                onClick={() => {
+                  setCreating(true);
+                  createRoom(trimmedName);
+                }}
+              >
+                {pending ? 'Creating room…' : 'Create room'}
+              </button>
+              <span className="text-sm font-black [font-stretch:125%]">RAS</span>
+            </div>
           </div>
 
           <form
+            className="card-shadow paper-grain flex min-h-60 flex-col justify-between rounded-2xl bg-paper p-6 text-ink sm:rotate-1 sm:p-7"
             onSubmit={(e) => {
               e.preventDefault();
               router.push(`/room/${normalizeCode(code)}`);
             }}
           >
-            <h2 className="text-xl font-black [font-stretch:112%]">Join a room</h2>
-            <p className="mt-1 text-mist">Got a code from a friend? Enter it here.</p>
-            <div className="mt-4 flex gap-3">
+            <div>
+              <h2 className="text-[1.7rem] font-black leading-tight [font-stretch:112%]">Join a room</h2>
+              <p className="mt-2 max-w-xs text-ink/65">Got a code from a friend? It’s four letters.</p>
+            </div>
+            <div className="mt-6 flex flex-wrap items-center gap-3">
               <input
                 aria-label="Room code"
-                className="field max-w-40 text-center text-xl font-black uppercase tracking-[0.2em]"
+                className="w-40 rounded-xl border-[3px] border-ink bg-paper px-3 py-2.5 text-center text-2xl font-black uppercase tracking-[0.25em] text-ink placeholder:text-ink/25"
                 value={code}
                 maxLength={4}
                 placeholder="CODE"
                 autoCapitalize="characters"
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
               />
-              <button type="submit" className="btn btn-paper" disabled={code.trim().length !== 4}>
+              <button
+                type="submit"
+                className="btn bg-ink text-paper shadow-[0_4px_0_var(--color-table-ink)]"
+                disabled={code.trim().length !== 4}
+              >
                 Join
               </button>
             </div>
@@ -172,14 +201,14 @@ export default function HomePage() {
       </section>
 
       {/* ── Public rooms ───────────────────────────────────────────────── */}
-      <section className="mt-10" aria-label="Public rooms">
-        <h2 className="text-xl font-black [font-stretch:112%]">Open rooms</h2>
+      <section className="mt-16" aria-label="Public rooms">
+        <h2 className="text-2xl font-black [font-stretch:112%]">Open rooms</h2>
         {rooms === null ? (
           <p className="mt-2 text-mist">Looking for rooms…</p>
         ) : rooms.length === 0 ? (
           <p className="mt-2 text-mist">No open rooms right now. Start one and share the code.</p>
         ) : (
-          <ul className="mt-3 divide-y divide-table-ink/60 rounded-2xl bg-table-deep">
+          <ul className="panel mt-4 divide-y divide-table-ink/60">
             {rooms.map((r) => (
               <li key={r.roomCode} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
                 <span className="text-lg font-black tracking-[0.15em]">{r.roomCode}</span>
@@ -209,7 +238,7 @@ export default function HomePage() {
       </section>
 
       {/* ── Server status & credits ────────────────────────────────────── */}
-      <footer className="mt-14 space-y-2 text-sm text-mist">
+      <footer className="mt-16 space-y-2 text-sm text-mist">
         <p className="flex items-center gap-2">
           <span
             className={`h-2.5 w-2.5 rounded-full ${

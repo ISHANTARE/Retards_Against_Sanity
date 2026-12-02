@@ -84,12 +84,12 @@ function InvitePanel({ code }: { code: string }) {
   };
   return (
     <section
-      className="flex flex-wrap items-center justify-between gap-5 rounded-2xl bg-table-deep p-5 sm:p-6"
+      className="flex flex-wrap items-center justify-between gap-5 panel p-5 sm:p-6"
       aria-label="Invite players"
     >
       <div>
         <p className="font-semibold text-mist">Room code</p>
-        <p className="mt-1 text-[clamp(3rem,14vw,5.5rem)] font-black leading-none tracking-[0.12em] text-sticker [font-stretch:125%]">
+        <p className="mt-1 misprint text-[clamp(3.4rem,15vw,6rem)] font-black leading-none tracking-[0.12em] [font-stretch:125%]">
           {code}
         </p>
         <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -128,7 +128,7 @@ function InvitePanel({ code }: { code: string }) {
 function SettingsPanel({ snap, editable }: { snap: GameStateSnapshot; editable: boolean }) {
   const s = snap.settings;
   return (
-    <section className="rounded-2xl bg-table-deep p-5 sm:p-6" aria-label="Game settings">
+    <section className="panel p-5 sm:p-6" aria-label="Game settings">
       <h2 className="text-xl font-black [font-stretch:112%]">Game settings</h2>
       {!editable && <p className="mt-1 text-mist">Only the host can change these.</p>}
 

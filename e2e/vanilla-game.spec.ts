@@ -10,7 +10,7 @@ const ROUNDS = 3;
 
 async function createRoom(page: Page, name: string): Promise<string> {
   await page.goto('/');
-  await page.getByLabel('Your name').fill(name);
+  await page.getByLabel('Hello my name is').fill(name);
   await page.getByRole('button', { name: 'Create room' }).click();
   await page.waitForURL(/\/room\/[A-Z0-9]{4}$/);
   return page.url().split('/').pop()!;
@@ -18,7 +18,7 @@ async function createRoom(page: Page, name: string): Promise<string> {
 
 async function joinRoom(page: Page, code: string, name: string) {
   await page.goto(`/room/${code}`);
-  await page.getByLabel('Your name').fill(name);
+  await page.getByLabel('Hello my name is').fill(name);
   await page.getByRole('button', { name: 'Join game' }).click();
   await expect(page.getByText('Waiting for the host to start the game.')).toBeVisible();
 }
@@ -138,7 +138,7 @@ test('a refresh keeps your seat in the lobby', async ({ browser }) => {
 
 test('an unknown room code explains what happened', async ({ page }) => {
   await page.goto('/room/ZZZZ');
-  await page.getByLabel('Your name').fill('Eve');
+  await page.getByLabel('Hello my name is').fill('Eve');
   await page.getByRole('button', { name: 'Join game' }).click();
   await expect(page.getByText('There’s no room ZZZZ.')).toBeVisible();
 });

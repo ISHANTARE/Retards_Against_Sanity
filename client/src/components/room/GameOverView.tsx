@@ -12,7 +12,7 @@ export function GameOverView({ snap, onLeave }: { snap: GameStateSnapshot; onLea
   return (
     <div className="mx-auto max-w-xl text-center">
       <p className="text-lg font-semibold text-mist">Game over</p>
-      <h2 className="mt-2 text-[clamp(2.4rem,9vw,4.5rem)] font-black leading-[0.95] text-sticker [font-stretch:125%]">
+      <h2 className="mt-2 misprint text-[clamp(2.4rem,9vw,4.5rem)] font-black leading-[0.95] [font-stretch:125%]">
         {winners.length > 1 ? 'It’s a tie' : `${winners[0]?.playerName ?? 'Nobody'} wins`}
       </h2>
       {winners.length > 1 && (
@@ -23,14 +23,15 @@ export function GameOverView({ snap, onLeave }: { snap: GameStateSnapshot; onLea
         {scores.map((s, i) => (
           <li
             key={s.playerId}
-            className={`flex items-center gap-4 rounded-xl px-4 py-3 ${
-              s.score === top ? 'bg-paper text-ink' : 'bg-table-deep'
+            className={`flex items-center gap-4 rounded-xl px-4 py-3 text-ink shadow-[3px_4px_0_var(--color-table-ink)] ${
+              s.score === top ? 'bg-sticker' : 'paper-grain bg-paper'
             }`}
+            style={{ transform: `rotate(${i % 2 ? 0.6 : -0.6}deg)` }}
           >
             <span className="w-6 text-lg font-black tabular-nums">{i + 1}</span>
-            <span className="flex-1 truncate text-lg font-bold">
+            <span className="marker flex-1 truncate text-xl">
               {s.playerName}
-              {s.playerId === snap.you.playerId && <span className="font-normal"> (you)</span>}
+              {s.playerId === snap.you.playerId && <span className="font-sans text-base font-normal"> (you)</span>}
             </span>
             <span className="text-2xl font-black tabular-nums">{s.score}</span>
           </li>

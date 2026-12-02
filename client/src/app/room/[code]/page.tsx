@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import type { GameStateSnapshot } from '@ras/shared';
-import { ConnectionNotice, ErrorBanner, TimerPill } from '@/components/ui';
+import { ConnectionNotice, ErrorBanner, NameTag, TimerPill } from '@/components/ui';
 import { PrefsControl } from '@/components/PrefsControl';
 import { useTableEffects } from '@/hooks/useTableEffects';
 import { FxLayer } from '@/components/FxLayer';
@@ -88,7 +88,7 @@ function RoomScreen({ snap, onLeave }: { snap: GameStateSnapshot; onLeave: () =>
           <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 py-3 sm:gap-3 sm:px-8">
             <Link
               href="/"
-              className="text-lg font-black uppercase [font-stretch:125%]"
+              className="misprint text-lg font-black uppercase [font-stretch:125%]"
               aria-label="Home"
             >
               RAS
@@ -161,27 +161,15 @@ function JoinForm({ code }: { code: string }) {
 
   return (
     <form
-      className="w-full rounded-2xl bg-table-deep p-6"
+      className="w-full py-10"
       onSubmit={(e) => {
         e.preventDefault();
         joinRoom(code, name.trim(), password);
       }}
     >
-      <h1 className="text-3xl font-black [font-stretch:115%]">
-        Join room <span className="tracking-[0.12em] text-sticker">{code}</span>
-      </h1>
-      <label htmlFor="join-name" className="mb-2 mt-5 block font-bold">
-        Your name
-      </label>
-      <input
-        id="join-name"
-        className="field"
-        value={name}
-        maxLength={24}
-        autoComplete="nickname"
-        autoFocus
-        onChange={(e) => setName(e.target.value)}
-      />
+      <p className="font-semibold text-mist">You’re invited to room</p>
+      <h1 className="misprint mt-1 text-6xl font-black tracking-[0.12em] [font-stretch:125%]">{code}</h1>
+      <NameTag id="join-name" value={name} onChange={setName} autoFocus className="mt-7 -rotate-1" />
       {needsPassword && (
         <>
           <label htmlFor="join-password" className="mb-2 mt-4 block font-bold">
